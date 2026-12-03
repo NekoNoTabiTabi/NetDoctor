@@ -12,6 +12,7 @@ from typing import Dict, Iterable, List, Optional
 
 from . import config
 from .discovery import Device
+from .oui import PRIVATE_LABEL, is_randomized_mac
 from .stats import DeviceStats
 
 WARNING, INFO = "Warning", "Info"
@@ -77,11 +78,22 @@ def analyze(stats: Iterable[DeviceStats],
             "that every listed device belongs on your network."))
     else:
         for d in unknown_devices:
-            recs.append(Recommendation(
-                WARNING, "Unknown device", d.ip,
-                f"{d.hostname} ({d.ip}, MAC {d.mac or 'unavailable'}, "
-                f"vendor {d.vendor}) is not in the trusted-device baseline. "
-                "Confirm that you recognise it; if you do, add it to the baseline."))
+            if is_randomized_mac(d.mac) and d.vendor == PRIVATE_LABEL:
+                # A phone or laptop using a private Wi-Fi address looks "new"
+                # whenever the address changes; say so instead of implying
+                # an intruder.
+                msg = (f"{d.hostname} ({d.ip}, MAC {d.mac}) is not in the trusted-device "
+                       "baseline and uses a private (randomized) MAC address, as modern "
+                       "phones and laptops do on Wi-Fi. This is common and not suspicious "
+                       "by itself, but the address can change and make the same device "
+                       "look new. Identify it by hostname or by checking your own devices; "
+                       "if it is yours, add it to the baseline, or turn off \"private "
+                       "address\" for this network on that device so it stays recognisable.")
+            else:
+                msg = (f"{d.hostname} ({d.ip}, MAC {d.mac or 'unavailable'}, "
+                       f"vendor {d.vendor}) is not in the trusted-device baseline. "
+                       "Confirm that you recognise it; if you do, add it to the baseline.")
+            recs.append(Recommendation(WARNING, "Unknown device", d.ip, msg))
 
     recs += [
         Recommendation(INFO, "Firewall", "Network",

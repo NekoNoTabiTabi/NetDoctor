@@ -157,6 +157,48 @@ class DiscoveryTests(unittest.TestCase):
             "          0.0.0.0          0.0.0.0      192.168.0.1   192.168.0.5     25"), "192.168.0.1")
         self.assertIsNone(discovery.parse_gateway("nothing here"))
 
+    # A Wi-Fi LAN plus a VPN adapter: the VPN default route is listed first and
+    # has the lower metric, but only the Wi-Fi gateway serves 192.168.1.x.
+    WINDOWS_TWO_DEFAULTS = (
+        "Active Routes:\n"
+        "Network Destination        Netmask          Gateway       Interface  Metric\n"
+        "          0.0.0.0          0.0.0.0         26.0.0.1       26.12.0.5      10\n"
+        "          0.0.0.0          0.0.0.0      192.168.1.1    192.168.1.24      50\n"
+        "Persistent Routes:\n"
+        "  Network Address          Netmask  Gateway Address  Metric\n"
+        "          0.0.0.0          0.0.0.0      192.168.1.1  Default\n")
+    LINUX_TWO_DEFAULTS = (
+        "default via 10.8.0.1 dev tun0 metric 50\n"
+        "default via 192.168.1.1 dev wlan0 proto dhcp metric 600\n")
+
+    def test_parse_default_routes_keeps_every_route_and_metric(self):
+        routes = discovery.parse_default_routes(self.WINDOWS_TWO_DEFAULTS)
+        self.assertEqual([(r.gateway, r.metric, r.iface_ip) for r in routes],
+                         [("26.0.0.1", 10, "26.12.0.5"), ("192.168.1.1", 50, "192.168.1.24")])
+        routes = discovery.parse_default_routes(self.LINUX_TWO_DEFAULTS)
+        self.assertEqual([(r.gateway, r.metric) for r in routes],
+                         [("10.8.0.1", 50), ("192.168.1.1", 600)])
+
+    def test_choose_gateway_prefers_the_lan_interface(self):
+        win = discovery.parse_default_routes(self.WINDOWS_TWO_DEFAULTS)
+        self.assertEqual(discovery.choose_gateway(win, "192.168.1.24"), "192.168.1.1")
+        lin = discovery.parse_default_routes(self.LINUX_TWO_DEFAULTS)
+        self.assertEqual(discovery.choose_gateway(lin, "192.168.1.24"), "192.168.1.1")
+
+    def test_choose_gateway_falls_back_to_lowest_metric_then_first(self):
+        lin = discovery.parse_default_routes(self.LINUX_TWO_DEFAULTS)
+        self.assertEqual(discovery.choose_gateway(lin, "172.20.0.9"), "10.8.0.1")   # lowest metric
+        self.assertEqual(discovery.choose_gateway(lin, None), "10.8.0.1")
+        mac = discovery.parse_default_routes("   gateway: 172.16.0.1\n  interface: en0")
+        self.assertEqual(discovery.choose_gateway(mac, "172.16.0.9"), "172.16.0.1")
+        self.assertIsNone(discovery.choose_gateway([], "192.168.1.24"))
+        self.assertEqual(discovery.choose_gateway(lin, "not-an-ip"), "10.8.0.1")    # bad input is ignored
+
+    def test_diagnosis_passes_local_ip_to_gateway_lookup(self):
+        with mock.patch.object(diagnostics, "get_default_gateway", return_value=None) as gw:
+            diagnostics.check_gateway({"local_ip": "192.168.1.24"})
+        gw.assert_called_once_with("192.168.1.24")
+
     def test_sweep_includes_arp_only_devices(self):
         net = discovery.parse_network("192.168.1.0/29")
         replies = {"192.168.1.1"}
@@ -197,6 +239,17 @@ class VendorTests(unittest.TestCase):
         self.assertEqual(oui.lookup_vendor("00:11:22:33:44:55"), "Unknown")
         self.assertEqual(oui.lookup_vendor(None), "Unknown")
         self.assertEqual(oui.lookup_vendor("garbage"), "Unknown")
+
+    def test_randomized_mac_detection(self):
+        for mac in ("02:11:22:33:44:55", "DA-A1-19-00-00-01", "fe:80:00:00:00:01"):
+            self.assertTrue(oui.is_randomized_mac(mac), mac)
+        for mac in ("00:11:22:33:44:55", "b8:27:eb:00:00:01", None, "", "garbage"):
+            self.assertFalse(oui.is_randomized_mac(mac), mac)
+
+    def test_known_prefix_wins_over_randomized_bit(self):
+        # QEMU's 52:54:00 has the locally-administered bit set but is a known vendor.
+        self.assertTrue(oui.is_randomized_mac("52:54:00:12:34:56"))
+        self.assertEqual(oui.lookup_vendor("52:54:00:12:34:56"), "QEMU/KVM")
 
 
 class StatsTests(unittest.TestCase):
@@ -271,6 +324,17 @@ class SecurityTests(unittest.TestCase):
         self.assertIn("Trusted-device baseline", {r.category for r in security.analyze([], None, None)})
         self.assertNotIn("Unknown device", {r.category for r in security.analyze([], None, [])})
 
+    def test_unknown_device_with_randomized_mac_gets_explained_not_alarmed(self):
+        phone = Device("10.0.0.20", "phone", "da:a1:19:00:00:01", oui.lookup_vendor("da:a1:19:00:00:01"))
+        laptop = Device("10.0.0.21", "laptop", "00:11:22:33:44:55", "Unknown")
+        recs = {r.target: r for r in security.analyze([], None, [phone, laptop])
+                if r.category == "Unknown device"}
+        self.assertIn("randomized", recs["10.0.0.20"].message)
+        self.assertIn("not suspicious", recs["10.0.0.20"].message)
+        self.assertNotIn("randomized", recs["10.0.0.21"].message)
+        self.assertIn("Confirm that you recognise it", recs["10.0.0.21"].message)
+        self.assertEqual({r.severity for r in recs.values()}, {"Warning"})   # still flagged
+
     def test_general_reminders_and_ordering(self):
         recs = security.analyze([mk_stats(loss=100)], unknown_devices=[])
         self.assertTrue({"Firewall", "Password", "Updates"} <= {r.category for r in recs})
@@ -290,6 +354,20 @@ class HealthTests(unittest.TestCase):
         h = health.compute_health(s)
         self.assertEqual((h.reachability_pts, h.loss_pts, h.latency_pts), (30.0, 5.0, 30.0))
         self.assertEqual((h.score, h.rating), (65, "Fair"))
+
+    def test_average_jitter_uses_only_responding_devices_and_not_the_score(self):
+        a, b, dead = mk_stats("1"), mk_stats("2"), mk_stats("3", loss=100)
+        a.jitter_ms, b.jitter_ms, dead.jitter_ms = 2.0, 5.0, 99.0   # dead host's value is ignored
+        h = health.compute_health([a, b, dead])
+        self.assertEqual(h.avg_jitter_ms, 3.5)
+        a.jitter_ms = b.jitter_ms = 40.0
+        self.assertEqual(health.compute_health([a, b, dead]).score, h.score)   # not scored
+
+    def test_jitter_is_none_without_replies_or_samples(self):
+        self.assertIsNone(health.compute_health([mk_stats(loss=100)]).avg_jitter_ms)
+        one = mk_stats()
+        one.jitter_ms = None                                  # a single reply has no jitter
+        self.assertIsNone(health.compute_health([one]).avg_jitter_ms)
 
     def test_latency_linear_between_20_and_200(self):
         pts = lambda ms: health.compute_health([mk_stats(avg=ms)]).latency_pts
@@ -416,6 +494,23 @@ class SessionAndReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.s.measure([])
 
+    def test_measure_rejects_addresses_that_were_not_detected(self):
+        with self.assertRaises(ValueError) as ctx:
+            self.s.measure(["10.0.0.1", "10.0.0.99"])
+        self.assertIn("10.0.0.99", str(ctx.exception))
+
+    def test_cli_baseline_needs_confirmation(self):
+        import main
+        self.assertTrue(main.confirm_baseline(3, assume_yes=True))
+        with mock.patch("main.sys.stdin") as stdin:
+            stdin.isatty.return_value = False                 # no terminal and no --yes
+            self.assertFalse(main.confirm_baseline(3))
+            stdin.isatty.return_value = True
+            with mock.patch("builtins.input", return_value="n"):
+                self.assertFalse(main.confirm_baseline(3))
+            with mock.patch("builtins.input", return_value="Y"):
+                self.assertTrue(main.confirm_baseline(3))
+
     def test_workflow_and_report_contents(self):
         with mock.patch("netdoctor.session.measure_devices", self.fake_measure), \
              mock.patch("netdoctor.session.scan_devices",
@@ -439,10 +534,27 @@ class SessionAndReportTests(unittest.TestCase):
         self.assertNotIn("<script>x</script>", html_doc)               # escaped
         self.assertIn("&lt;script&gt;", html_doc)
         self.assertIn("class='bad'", html_doc)
+        self.assertIn("Average jitter", text)                          # now in the summary
+        self.assertIn("Average jitter", html_doc)
 
         txt, htm = self.s.generate_report(self.dir / "out")
         self.assertTrue(txt.exists() and htm.exists())
         self.assertTrue(htm.read_text(encoding="utf-8").startswith("<!DOCTYPE html>"))
+
+    def test_html_notes_are_styled_by_type_not_by_wording(self):
+        with mock.patch("netdoctor.session.measure_devices", self.fake_measure), \
+             mock.patch("netdoctor.session.scan_devices", return_value={"10.0.0.1": [], "10.0.0.7": []}):
+            self.s.measure(["10.0.0.1", "10.0.0.7"])
+        doc = report.build_html(self.s)
+        self.assertEqual(doc.count("<p class='note'>"), 2)            # score note + recommendations note
+        self.assertIn("<p class='note'>The score is a project-defined indicator", doc)
+        # A normal line that merely contains the old trigger words must NOT be muted.
+        with mock.patch.object(report, "_sections", return_value=[
+                ("Test", None, ["a preliminary project-defined plain line", report.Note("a real note")])]):
+            doc = report.build_html(self.s)
+        self.assertIn("<p>a preliminary project-defined plain line</p>", doc)
+        self.assertIn("<p class='note'>a real note</p>", doc)
+        self.assertEqual(str(report.Note("x")), "x")                  # plain text in the .txt report
 
     def test_report_without_data_is_rejected(self):
         empty = MonitoringSession(baseline_path=self.dir / "b.json")

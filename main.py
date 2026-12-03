@@ -43,10 +43,27 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--devices", metavar="IP[,IP...]",
                    help="(console) devices to test; default: all detected")
     p.add_argument("--save-baseline", action="store_true",
-                   help="(console) save the detected devices as the trusted baseline")
+                   help="(console) save all detected devices as the trusted baseline "
+                        "(asks for confirmation unless --yes is given)")
+    p.add_argument("--yes", action="store_true",
+                   help="(console) do not ask for confirmation before saving the baseline")
     p.add_argument("--no-report", action="store_true", help="(console) do not write report files")
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     return p.parse_args(argv)
+
+
+def confirm_baseline(count: int, assume_yes: bool = False) -> bool:
+    """Ask before all ``count`` detected devices are saved as trusted.
+
+    Non-interactive runs (no terminal) must pass ``--yes`` explicitly.
+    """
+    if assume_yes:
+        return True
+    if not sys.stdin.isatty():
+        return False
+    answer = input(f"\nSave all {count} detected devices as trusted? "
+                   "Only do this if you recognise every one of them [y/N]: ")
+    return answer.strip().lower() in ("y", "yes")
 
 
 def run_cli(args: argparse.Namespace) -> int:
@@ -90,13 +107,21 @@ def run_cli(args: argparse.Namespace) -> int:
 
         h = session.health
         print(f"\nNetwork Health Score: {h.score} / 100 ({h.rating})")
+        if h.avg_jitter_ms is not None:
+            print(f"Average jitter: {h.avg_jitter_ms} ms (informational, not part of the score)")
         warnings = [r for r in session.recommendations if r.severity == "Warning"]
         print(f"\nSecurity recommendations ({len(warnings)} warning(s)):")
         for r in session.recommendations:
             print(f"  [{r.severity}] {r.category} - {r.target}: {r.message}")
 
         if args.save_baseline:
-            print(f"\nTrusted baseline saved ({session.save_baseline()} devices).")
+            # Trusting a device is a security decision: an intruder present now
+            # would become "trusted", so never do it silently.
+            if confirm_baseline(len(devices), assume_yes=args.yes):
+                print(f"\nTrusted baseline saved ({session.save_baseline()} devices).")
+            else:
+                print("\nBaseline not saved. Re-run with --yes once you recognise every "
+                      "listed device.")
         if not args.no_report:
             txt, htm = session.generate_report()
             print(f"\nReport written:\n  {txt}\n  {htm}")

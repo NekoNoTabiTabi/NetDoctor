@@ -25,6 +25,10 @@ class ReportError(Exception):
     """Report could not be created or written."""
 
 
+class Note(str):
+    """A caveat line: plain text in the .txt report, muted style in the HTML."""
+
+
 def text_table(headers: Sequence[str], rows: Sequence[Sequence]) -> str:
     """Fixed-width text table (also used by console mode)."""
     cells = [[str(c) for c in r] for r in rows]
@@ -74,13 +78,16 @@ def _sections(session) -> List[Tuple[str, List[Tuple[str, list]], List[str]]]:
             f"{h.tested - h.responding} unreachable)",
             f"Average packet loss   : {h.avg_loss_pct}%",
             "Average latency       : "
-            + ("N/A" if h.avg_latency_ms is None else f"{h.avg_latency_ms} ms")]))
+            + ("N/A" if h.avg_latency_ms is None else f"{h.avg_latency_ms} ms"),
+            "Average jitter        : "
+            + ("N/A" if h.avg_jitter_ms is None else f"{h.avg_jitter_ms} ms")
+            + "  (informational; not part of the score)"]))
         secs.append(("Network Health Score", None, [
             f"Score: {h.score} / 100  ({h.rating})",
             f"Reachability {h.reachability_pts}/{config.REACHABILITY_POINTS}  |  "
             f"Packet loss {h.loss_pts}/{config.LOSS_POINTS}  |  "
             f"Latency {h.latency_pts}/{config.LATENCY_POINTS}",
-            "The score is a project-defined indicator, not an industry-standard rating."]))
+            Note("The score is a project-defined indicator, not an industry-standard rating.")]))
     else:
         secs.append(("Network Performance Summary", None, ["No measurements available."]))
         secs.append(("Network Health Score", None, ["Not calculated."]))
@@ -96,8 +103,8 @@ def _sections(session) -> List[Tuple[str, List[Tuple[str, list]], List[str]]]:
     secs.append(("Security Recommendations", (("Severity", "Category", "Target", "Recommendation"),
                  [(r.severity, r.category, r.target, r.message)
                   for r in session.recommendations]), [
-        "These are preliminary recommendations, not confirmation that any device "
-        "has been compromised."]))
+        Note("These are preliminary recommendations, not confirmation that any device "
+             "has been compromised.")]))
     return secs
 
 
@@ -161,8 +168,8 @@ def build_html(session) -> str:
                     f"<td>{esc(str(c))}</td>" for c in row) + "</tr>")
             parts.append("</table>")
         for line in lines:
-            parts.append(f"<p class='note'>{esc(line)}</p>" if "preliminary" in line
-                         or "project-defined" in line else f"<p>{esc(line)}</p>")
+            parts.append(f"<p class='note'>{esc(line)}</p>" if isinstance(line, Note)
+                         else f"<p>{esc(line)}</p>")
     parts.append("</body></html>")
     return "".join(parts)
 

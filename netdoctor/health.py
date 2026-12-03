@@ -28,6 +28,7 @@ class HealthScore:
     avg_latency_ms: Optional[float]
     responding: int
     tested: int
+    avg_jitter_ms: Optional[float] = None   # informational; not part of the score
 
 
 def rating_for(score: int) -> str:
@@ -65,10 +66,13 @@ def compute_health(stats: Iterable[DeviceStats]) -> Optional[HealthScore]:
     else:
         avg_latency, lat = None, 0.0
 
+    jitters = [s.jitter_ms for s in responding if s.jitter_ms is not None]
+    avg_jitter = round(sum(jitters) / len(jitters), 2) if jitters else None
+
     score = int(round(reach + loss + lat))            # rating uses the shown integer
     return HealthScore(
         score=score, rating=rating_for(score),
         reachability_pts=round(reach, 1), loss_pts=round(loss, 1),
         latency_pts=round(lat, 1), avg_loss_pct=round(avg_loss, 1),
         avg_latency_ms=None if avg_latency is None else round(avg_latency, 2),
-        responding=len(responding), tested=tested)
+        responding=len(responding), tested=tested, avg_jitter_ms=avg_jitter)
