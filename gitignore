@@ -1,0 +1,19 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+
+# Runtime output (kept as empty folders via .gitkeep)
+logs/*
+!logs/.gitkeep
+reports/*
+!reports/.gitkeep
+
+# The trusted-device baseline holds your LAN's MAC addresses and hostnames
+data/*
+!data/.gitkeep
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,8 +1,8 @@
 # NetDoctor - Documentation vs. Implementation Gap Analysis
 
 **Source of truth:** *NetDoctor: Network Monitoring and Performance Analysis System - Final Technical Report (v2.3)* (text, Tables 1-3, Figures 1-3).
-**Code reviewed:** `netmon` v1 (the project delivered earlier in this conversation). If you have a different code base, send it and the same method applies.
-**Result:** v1 was built from a different brief. It matched about a third of the report. v2 (`netdoctor_project/`) implements the report; every deviation left in v2 is listed in Section 3.
+**Code reviewed:** the first implementation (`netmon` v1), which was built from a different brief and matched about a third of the report, and the current implementation (v2, this repository).
+**Result:** v2 implements the report. Every deviation is listed in Sections 3, 4 and 7.
 
 ---------------------------------------------------------------------------
 
@@ -24,7 +24,7 @@ The report wins. Each row says what changed in v2 and what you lose.
 
 ## 2. Gap analysis (documentation -> v1 -> gap -> change -> code -> test)
 
-Code references are to `netdoctor_project/`. Whole-file replacements are not pasted here; the file is the "exact modification". Key excerpts are shown where the logic is the point.
+Code references are to this repository. Whole-file replacements are not pasted here; the file is the "exact modification". Key excerpts are shown where the logic is the point.
 
 ### G-01 Package, module set and entry point
 1. **Documentation:** Package `netdoctor`; Table 2 modules `main.py, pinger, discovery, stats, portscan, security, health, diagnostics, baseline, report, oui, gui`. `main.py --cli` starts console mode; GUI and console call the same core modules.
@@ -54,7 +54,7 @@ def _check_size(network):
 1. **Documentation:** `discovery.py` provides the gateway; GUI shows it; diagnosis stage 2 pings it; `route` is among the OS commands used.
 2. **v1:** Gateway never detected or shown.
 3. **Gap:** Missing feature; diagnosis stage 2 impossible.
-4. **Change:** `get_default_gateway()` runs `route print` (Windows), `route -n get default` (macOS), `ip route` then `route -n` (Linux); `parse_gateway()` is separate so it is testable.
+4. **Change:** `get_default_gateway()` runs `route print` (Windows), `route -n get default` (macOS), `ip route` then `route -n` (Linux); `parse_default_routes()` and `choose_gateway()` are separate so they are testable. When several default routes exist (VPN or virtual adapters), the route that belongs to the local IP's interface or /24 is chosen first, then the lowest metric (see Section 7).
 5. **Code:** `discovery.get_default_gateway`, `discovery.parse_gateway`; shown in the GUI info bar and the report.
 6. **Test:** Header shows "Default gateway: <router IP>". Unplug the network -> "not detected". (Unit: `test_parse_gateway_all_formats`.)
 
@@ -161,7 +161,7 @@ loss  = 30 * (1 - min(avg_loss, 30) / 30)
 lat   = 30 * max(0.0, min(1.0, 1 - (avg_latency - 20) / (200 - 20)))
 score = int(round(reach + loss + lat))        # rating uses this integer
 ```
-6. **Test:** 4 healthy devices -> 100 Excellent. 3 healthy + 1 unreachable -> 65 Fair (30 + 5 + 30). Latency 110 ms -> 15 latency points. 60 % loss -> 0 loss points. Boundaries 90/89/75/74/60/59. (Unit: `HealthTests`.) Hand-check one live result against the formula for your Chapter 4.
+6. **Test:** 4 healthy devices -> 100 Excellent. 3 healthy + 1 unreachable -> 65 Fair (30 + 5 + 30). Latency 110 ms -> 15 latency points. 60 % loss -> 0 loss points. Boundaries 90/89/75/74/60/59. (Unit: `HealthTests`.) Hand-check one live result against the formula for Chapter 4 of the report.
 
 ### G-13 Layer-by-layer diagnosis (`diagnostics.py`)
 1. **Documentation:** Five checks in order - (1) usable IP configuration, (2) gateway answers ping, (3) an internet IP answers ping, (4) a domain resolves through DNS, (5) a TCP connection to an internet host succeeds. **Stops at the first failure** and reports that stage. Results do not prove a single layer is responsible. Runs independently of monitoring.
@@ -178,7 +178,7 @@ for chk in checks:
         res = CheckResult(chk.stage, chk.name, chk.layer, "Passed" if ok else "Failed", detail, ...)
         stopped = not ok
 ```
-6. **Test:** Healthy network -> five "Passed". Unplug cable -> fails at stage 1 or 2, rest Skipped. Block the internet at the router -> stage 3. Set DNS to an invalid server -> stage 4. (Unit: `DiagnosticsTests`.) I verified stages 1-3 live; stages 4-5 only by mocks (sandbox has no internet).
+6. **Test:** Healthy network -> five "Passed". Unplug cable -> fails at stage 1 or 2, rest Skipped. Block the internet at the router -> stage 3. Set DNS to an invalid server -> stage 4. (Unit: `DiagnosticsTests`.) Stages 1-3 were verified live; stages 4-5 only by mocks (the test sandbox had no internet).
 
 ### G-14 Report generator (`report.py`)
 1. **Documentation:** Text **and** HTML. Contains date/time, detected devices, ping results, performance summary, **network health score, diagnostic outcome**, recommendations.
@@ -204,14 +204,14 @@ for chk in checks:
 5. **Code:** `database.py` and History tab deleted.
 6. **Test:** After a run only `data/baseline.json`, `reports/*` and `logs/netdoctor.log` exist.
 
-### G-17 Undocumented items kept in v2 (please add to the report or tell me to remove them)
+### G-17 Undocumented items kept in v2 (add to the report, or remove)
 | Item | Why it exists |
 |---|---|
 | `netdoctor/session.py` (`MonitoringSession`) | Table 2 has no orchestration module. Without it the GUI and console mode each re-implement Figure 2's sequence, breaking the report's own rule that both interfaces behave identically. ~120 lines; inline into `main.py`/`gui.py` if you prefer strict Table 2 fidelity. |
 | `logs/netdoctor.log` (rotating) | Requested "improved logging"; configured in `main.py`. |
 | Console flags `--diagnose`, `--prefix`, `--network`, `--devices`, `--save-baseline`, `--no-report`, `-v` | Console-mode convenience. Only `--cli` is documented; the report says diagnosis can run independently but names no flag for it. |
 
-### G-18 Validation, error handling, logging (your request; not in the report)
+### G-18 Validation, error handling, logging (not in the report)
 | Area | Change |
 |---|---|
 | Command injection | Every IP is validated by `ipaddress.IPv4Address` before reaching `subprocess` (tested with `1.1.1.1; ls`). |
@@ -225,13 +225,13 @@ for chk in checks:
 1. **Documentation:** 19 unit tests in `tests/test_netdoctor.py` covering ping parsing (Windows, Linux), loss/latency maths, subnets, ARP parsing, vendor lookup, health score, security rules, baseline handling, report sections.
 2. **v1:** 19 pytest tests in `tests/test_core.py` testing different things.
 3. **Gap:** Wrong file, framework and coverage.
-4. **Change:** `tests/test_netdoctor.py` using `unittest` (stdlib). **49 tests**, all passing, covering every area the report lists plus macOS output, thresholds at exact boundaries, diagnosis stop-at-first-failure and HTML escaping.
+4. **Change:** `tests/test_netdoctor.py` using `unittest` (stdlib). **61 tests**, all passing, covering every area the report lists plus macOS output, thresholds at exact boundaries, diagnosis stop-at-first-failure and HTML escaping.
 5. **Code:** `tests/test_netdoctor.py`.
-6. **Test:** `python -m unittest discover -s tests -t . -v`. **Update the report's "19" to 49** (or tell me to trim the suite - I would not).
+6. **Test:** `python -m unittest discover -s tests -t . -v`. **The report's "19" is out of date and should state the current count (61).**
 
 ---------------------------------------------------------------------------
 
-## 3. Open decisions: the report is silent, so I chose a default (change in `config.py` unless noted)
+## 3. Open decisions: the report is silent, so a default was chosen (change in `config.py` unless noted)
 
 | # | Topic | Choice made | Alternative |
 |---|---|---|---|
@@ -256,7 +256,7 @@ for chk in checks:
 
 1. **Figure 2 says "Run checks from Layer 1 upward"**, but there is no Layer 1 check and, by Table 3, the five stages map to Layers 3, 3, 3, 7, 4 - not ascending. v2 labels stages 1-5 and shows the Table 3 layer only as information.
 2. **Objective 3 omits minimum latency** while Table 2 says `pinger.py` computes it.
-3. **"19 unit tests"** is out of date after this change (49).
+3. **"19 unit tests"** is out of date (the suite now has 61).
 4. **Chapter 4 is referenced** ("should be presented separately in Chapter 4") but the file ends at Chapter 3. Objective 7 (Wireshark) can only be evidenced there; v2 sends ICMP echo and TCP SYN traffic you can capture with filters `icmp` and `tcp.port in {21 22 23 80 443 3389}`.
 5. **Table 3 appears before Tables 1 and 2**, and Figure captions are duplicated ("Figure 1." / "Figure 2." appear twice).
 6. **Figure 3** is headed "seven use cases" but captioned "nine use cases" (7 user-initiated + 2 included; both are right, but say so once).
@@ -268,7 +268,7 @@ for chk in checks:
 
 | Verified here (Linux sandbox, Python 3.12) | Not verified |
 |---|---|
-| 49 unit tests pass | Live behaviour on **Windows and macOS** (ping/arp/route parsing is tested against sample output only) |
+| 61 unit tests pass | Live behaviour on **Windows and macOS** (ping/arp/route parsing is tested against sample output only) |
 | Console mode against real `ping`, `route`, `arp` | Discovery on a **real multi-device LAN** (sandbox has only a gateway and loopback) |
 | Full GUI flow under a virtual display: scan, multi-select test, diagnosis, baseline, report, screenshots | Diagnosis stages 4-5 against the real internet (mocked only) |
 | Diagnosis stops at stage 3 with later stages skipped | Wireshark capture comparison (Objective 7: manual) |
@@ -295,4 +295,32 @@ Run the console mode and the manual checklist on your own network before submitt
 | `models.py` | dataclasses live in their owning modules | Removed |
 | - | `portscan.py`, `health.py`, `diagnostics.py`, `baseline.py`, `oui.py` | New (G-06, G-09, G-11, G-12, G-13) |
 
-The v1 zip is untouched, so nothing is lost.
+---------------------------------------------------------------------------
+
+## 7. Report vs. implementation: known differences and later changes
+
+### 7.1 Where the implementation deliberately differs from the report's figures and text
+
+| # | Report (figure / text) | Implementation | Suggested wording or action |
+|---|---|---|---|
+| D1 | Figure 2: "Devices found? no: rescan" (unbounded loop) | At most `MAX_SCAN_ATTEMPTS = 3` scans, then "No devices detected" | State the bound in the report, or accept the figure as a simplification |
+| D2 | Figure 2: diagnosis "Run checks from Layer 1 upward" | Five stages mapped to layers 3, 3, 3, 7, 4 (Table 3); there is no Layer 1 check | Change the box to "Run the five checks in order" |
+| D3 | Figure 2: the diagnosis branch has no exit when every check passes (the caption mentions it) | `run_diagnosis` reports "All configured checks passed." | Add an exit arrow from the last check to "Report the diagnosis result" |
+| D4 | Figure 2: baseline comparison happens after the pings | The comparison runs for all discovered devices straight after the scan, so unknown-device alerts appear before any test | Reorder the figure, or note that the check covers all discovered devices |
+| D5 | Objective 3 omits minimum latency | Minimum latency is shown (Table 2 says `pinger.py` computes it) | Add "minimum" to Objective 3 |
+| D6 | Table 2: `pinger.py` computes jitter | Jitter is computed per device and its average is now shown in the GUI summary, the console and the report's performance summary. It is informational only: it is not in the per-device table (the report fixes those columns) and not in the score | State in the report that jitter appears in the summary and is not scored |
+| D7 | "19 unit tests" | 61 tests (macOS parsing, exact threshold boundaries, gateway selection, randomized MACs, jitter and the CLI baseline confirmation are included) | Update the number and the coverage list |
+| D8 | Table 2 lists 12 modules | A 13th, `session.py`, runs the shared workflow for the GUI and the console (see G-17) | Add it to Table 2 and Figure 1 |
+
+### 7.2 Changes made after the first review
+
+| Change | Why |
+|---|---|
+| Default-gateway selection (`parse_default_routes`, `choose_gateway`; `get_default_gateway(local_ip)`) | The first default route printed was used. With a VPN or virtual adapter this can be a gateway that does not serve the LAN (a committed run log showed local IP 192.168.1.24 with gateway 26.0.0.1), so diagnosis stage 2 could ping the wrong device. |
+| `--save-baseline` now asks for confirmation (`--yes` skips it; non-interactive runs must pass `--yes`) | Trusting every detected device is a security decision, and the GUI already asks. |
+| `--devices` rejects addresses that were not detected and names them | They were silently dropped, which led to a misleading "Select at least one device" message. |
+| `.gitignore` added; compiled `.pyc` files and the run log removed from version control | Generated files, and the log contained the author's LAN addresses. |
+| GUI test-duration message corrected to "about 15 to 30 seconds" | An unreachable host can take about 30 s (10 requests, 2 s timeout, 1 s interval). |
+| Unknown-device warning explains private (randomized) MAC addresses (`oui.is_randomized_mac`) | Phones and laptops rotate Wi-Fi addresses, so they appeared as unexplained "unknown" devices. They are still flagged (as a Warning) but the message says what is likely going on and how to keep the device recognisable. |
+| Average jitter added to the performance summary (GUI, console, TXT/HTML report) | It was computed but never shown. Informational only, not part of the score. |
+| HTML report notes are marked with a `Note` type instead of searching the text for "preliminary" / "project-defined" | The old check would silently restyle (or stop styling) any line if its wording changed. |

@@ -20,22 +20,40 @@ OUI_TABLE = {
 }
 
 
+PRIVATE_LABEL = "Private/randomized address"
+
+
+def _first_octet(mac: Optional[str]) -> Optional[int]:
+    if not mac:
+        return None
+    parts = mac.replace("-", ":").split(":")
+    if len(parts) != 6:
+        return None
+    try:
+        return int(parts[0], 16)
+    except ValueError:
+        return None
+
+
+def is_randomized_mac(mac: Optional[str]) -> bool:
+    """True if ``mac`` has the "locally administered" bit set.
+
+    Phones and laptops use such random, per-network (sometimes rotating) MACs
+    on Wi-Fi, so no vendor can be derived from the prefix. Virtual NICs from
+    the table above (e.g. QEMU's 52:54:00) also set the bit, so a known prefix
+    is looked up first by ``lookup_vendor``.
+    """
+    octet = _first_octet(mac)
+    return octet is not None and bool(octet & 0x02)
+
+
 def lookup_vendor(mac: Optional[str]) -> str:
     """Return the vendor for ``mac``, or a descriptive fallback."""
-    if not mac:
+    octet = _first_octet(mac)
+    if octet is None:
         return "Unknown"
     parts = mac.replace("-", ":").upper().split(":")
-    if len(parts) != 6:
-        return "Unknown"
-    try:
-        first_octet = int(parts[0], 16)
-    except ValueError:
-        return "Unknown"
     prefix = ":".join(p.zfill(2) for p in parts[:3])
     if prefix in OUI_TABLE:
         return OUI_TABLE[prefix]
-    # Bit 1 of the first octet = "locally administered": phones and laptops
-    # use random MACs on Wi-Fi, so no vendor can be derived from the prefix.
-    if first_octet & 0x02:
-        return "Private/randomized address"
-    return "Unknown"
+    return PRIVATE_LABEL if octet & 0x02 else "Unknown"

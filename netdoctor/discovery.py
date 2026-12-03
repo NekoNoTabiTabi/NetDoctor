@@ -96,20 +96,81 @@ def _check_size(network: ipaddress.IPv4Network) -> ipaddress.IPv4Network:
     return network
 
 
+@dataclass
+class Route:
+    """One default route as printed by the OS ``route`` tooling."""
+
+    gateway: str
+    metric: Optional[int] = None       # lower = preferred (not printed on macOS)
+    iface_ip: Optional[str] = None     # interface address (Windows ``route print`` only)
+
+
+_IPV4 = r"(\d+\.\d+\.\d+\.\d+)"
+_ROUTE_PATTERNS = (
+    # ip route:  default via 192.168.1.1 dev wlan0 proto dhcp metric 600
+    re.compile(rf"^default via {_IPV4}([^\n]*)", re.MULTILINE),
+    # route -n (Linux):  0.0.0.0  192.168.1.1  0.0.0.0  UG  600  0  0  wlan0
+    re.compile(rf"^0\.0\.0\.0\s+{_IPV4}\s+0\.0\.0\.0(?:\s+\S+\s+(\d+))?", re.MULTILINE),
+    # route -n get default (macOS):  gateway: 172.16.0.1
+    re.compile(rf"gateway:\s*{_IPV4}"),
+    # route print (Windows):  0.0.0.0  0.0.0.0  <gateway>  <interface>  <metric>
+    re.compile(rf"^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+{_IPV4}(?:\s+{_IPV4}\s+(\d+))?", re.MULTILINE),
+)
+
+
+def parse_default_routes(text: str) -> List[Route]:
+    """Every default route in ``ip route`` / ``route -n`` / ``route -n get`` /
+    ``route print`` output, in the order printed (duplicates merged)."""
+    routes: Dict[str, Route] = {}
+    for index, pattern in enumerate(_ROUTE_PATTERNS):
+        for m in pattern.finditer(text):
+            route = Route(gateway=m.group(1))
+            if index == 0:                                       # metric is somewhere in the tail
+                metric = re.search(r"\bmetric\s+(\d+)", m.group(2))
+                route.metric = int(metric.group(1)) if metric else None
+            elif index == 1:
+                route.metric = int(m.group(2)) if m.group(2) else None
+            elif index == 3 and m.group(2):
+                route.iface_ip, route.metric = m.group(2), int(m.group(3))
+            known = routes.get(route.gateway)
+            # Windows prints each default gateway twice (active + persistent
+            # routes); keep the entry that carries the interface/metric.
+            if known is None or (known.metric is None and route.metric is not None):
+                routes[route.gateway] = route
+    return list(routes.values())
+
+
 def parse_gateway(text: str) -> Optional[str]:
-    """Default gateway from ``ip route`` / ``route -n`` / ``route -n get`` /
-    ``route print`` output, or ``None``."""
-    patterns = (
-        r"default via (\d+\.\d+\.\d+\.\d+)",                     # ip route
-        r"^0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)\s+0\.0\.0\.0",      # route -n (Linux)
-        r"gateway:\s*(\d+\.\d+\.\d+\.\d+)",                      # route -n get default (macOS)
-        r"^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)",   # route print (Windows)
-    )
-    for pattern in patterns:
-        match = re.search(pattern, text, re.MULTILINE)
-        if match:
-            return match.group(1)
-    return None
+    """First default gateway in the routing-table output, or ``None``."""
+    routes = parse_default_routes(text)
+    return routes[0].gateway if routes else None
+
+
+def choose_gateway(routes: List[Route], local_ip: Optional[str] = None) -> Optional[str]:
+    """Pick the default gateway that belongs to the interface carrying ``local_ip``.
+
+    A machine with a VPN or virtual adapter can have several default routes;
+    the first one printed is not necessarily the one used for the LAN. Order of
+    preference: (1) route whose interface address is ``local_ip`` (Windows),
+    (2) gateway inside the same /24 as ``local_ip`` (the report's default
+    prefix), (3) lowest metric, (4) first printed.
+    """
+    if not routes:
+        return None
+    try:
+        local = ipaddress.IPv4Address(local_ip) if local_ip else None
+    except ValueError:
+        local = None
+    lan = ipaddress.IPv4Network(f"{local}/{config.DEFAULT_PREFIX}", strict=False) if local else None
+
+    def rank(item):
+        index, route = item
+        on_iface = local is not None and route.iface_ip == str(local)
+        on_lan = lan is not None and ipaddress.IPv4Address(route.gateway) in lan
+        metric = route.metric if route.metric is not None else float("inf")
+        return (not on_iface, not on_lan, metric, index)
+
+    return min(enumerate(routes), key=rank)[1].gateway
 
 
 def _run(cmd: List[str]) -> str:
@@ -120,8 +181,12 @@ def _run(cmd: List[str]) -> str:
         return ""
 
 
-def get_default_gateway() -> Optional[str]:
-    """Default gateway address using the OS ``route`` tooling, or ``None``."""
+def get_default_gateway(local_ip: Optional[str] = None) -> Optional[str]:
+    """Default gateway address using the OS ``route`` tooling, or ``None``.
+
+    Pass ``local_ip`` so that, when several default routes exist (VPN, virtual
+    adapters), the one serving the local network is chosen.
+    """
     system = platform.system()
     if system == "Windows":
         commands = [["route", "print", "-4", "0.0.0.0"]]
@@ -130,7 +195,7 @@ def get_default_gateway() -> Optional[str]:
     else:
         commands = [["ip", "route", "show", "default"], ["route", "-n"]]
     for cmd in commands:
-        gateway = parse_gateway(_run(cmd))
+        gateway = choose_gateway(parse_default_routes(_run(cmd)), local_ip)
         if gateway:
             return gateway
     log.warning("default gateway could not be determined")

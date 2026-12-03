@@ -1,0 +1,69 @@
+NETDOCTOR - NETWORK MONITORING REPORT
+======================================
+
+1. Scan Information
+-------------------
+Date and time of scan : 2026-11-17 08:28:49
+Local IP address      : 192.168.254.106
+Network range         : 192.168.254.0/24
+Default gateway       : 192.168.254.254
+Devices detected      : 4
+
+2. Detected Devices
+-------------------
+Hostname  IP Address       MAC Address        Vendor                      Detected via  Status  Trust
+--------  ---------------  -----------------  --------------------------  ------------  ------  -------
+Unknown   192.168.254.100  06:0a:8a:13:d9:2b  Private/randomized address  ARP           Online  Trusted
+Unknown   192.168.254.101  c6:20:02:00:37:3e  Private/randomized address  ARP           Online  Trusted
+Au31      192.168.254.106  -                  Unknown                     ICMP          Online  Trusted
+Unknown   192.168.254.254  98:a9:42:b4:d3:eb  Unknown                     ICMP+ARP      Online  Trusted
+
+3. Connectivity Test Results
+----------------------------
+Hostname  IP Address       Average Latency (ms)  Maximum Latency (ms)  Minimum Latency (ms)  Packet Loss (%)  Status
+--------  ---------------  --------------------  --------------------  --------------------  ---------------  ------
+Unknown   192.168.254.100  278.0                 562.0                 17.0                  10.0             Online
+Unknown   192.168.254.101  261.5                 518.0                 52.0                  0.0              Online
+Au31      192.168.254.106  1.0                   1.0                   1.0                   0.0              Online
+Unknown   192.168.254.254  2.2                   3.0                   2.0                   0.0              Online
+
+4. TCP Port Checks (21, 22, 23, 80, 443, 3389)
+----------------------------------------------
+192.168.254.100: no checked port open
+192.168.254.101: no checked port open
+192.168.254.106: no checked port open
+192.168.254.254: 80/HTTP
+
+5. Network Performance Summary
+------------------------------
+Devices tested        : 4 (4 responding, 0 unreachable)
+Average packet loss   : 2.5%
+Average latency       : 135.68 ms
+
+6. Network Health Score
+-----------------------
+Score: 78 / 100  (Good)
+Reachability 40.0/40  |  Packet loss 27.5/30  |  Latency 10.7/30
+The score is a project-defined indicator, not an industry-standard rating.
+
+7. Diagnostic Outcome
+---------------------
+Stage  Check                               Result  Detail
+-----  ----------------------------------  ------  -------------------------------------------------
+1      Network adapter / IP configuration  Passed  Local IP address 192.168.254.106
+2      Default gateway reachable (ping)    Passed  Gateway 192.168.254.254: 4/4 replies, avg 1.25 ms
+3      Internet IP reachable (ping)        Passed  Internet host 8.8.8.8: 4/4 replies, avg 23.75 ms
+4      DNS name resolution                 Passed  example.com resolved to 172.66.147.243
+5      TCP connection to an internet host  Passed  TCP connection to 172.66.147.243:443 accepted
+All configured checks passed.
+
+8. Security Recommendations
+---------------------------
+Severity  Category      Target           Recommendation
+--------  ------------  ---------------  ---------------------------------------------------------------------------------------------------------------------------
+Warning   High latency  192.168.254.100  Average latency to Unknown (192.168.254.100) is 278.0 ms (threshold 100 ms). Heavy traffic or a weak link may be the cause.
+Warning   High latency  192.168.254.101  Average latency to Unknown (192.168.254.101) is 261.5 ms (threshold 100 ms). Heavy traffic or a weak link may be the cause.
+Info      Firewall      Network          Keep the firewall enabled on the router and on each device; allow only the services you need.
+Info      Password      Network          Use strong, unique passwords for the router, Wi-Fi and devices, and change any default credentials.
+Info      Updates       Network          Install router firmware and operating-system updates regularly.
+These are preliminary recommendations, not confirmation that any device has been compromised.

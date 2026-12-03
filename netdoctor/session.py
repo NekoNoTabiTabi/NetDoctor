@@ -50,7 +50,7 @@ class MonitoringSession:
         self.local_ip = get_local_ip()
         net = parse_network(network_text) if network_text else get_network(self.local_ip, self.prefix)
         self.network = str(net)
-        self.gateway = get_default_gateway()
+        self.gateway = get_default_gateway(self.local_ip)
         log.info("local %s, network %s, gateway %s", self.local_ip, self.network, self.gateway)
         return self.local_ip, self.network, self.gateway
 
@@ -68,7 +68,11 @@ class MonitoringSession:
     def measure(self, selected: Sequence[str], progress: ProgressFn = None) -> List[DeviceStats]:
         """Ping 10x, check TCP ports, compare with baseline, score, advise."""
         by_ip = {d.ip: d for d in self.devices}
-        chosen = [by_ip[ip] for ip in selected if ip in by_ip]
+        missing = [ip for ip in selected if ip not in by_ip]
+        if missing:
+            raise ValueError("Not among the detected devices: " + ", ".join(missing)
+                             + ". Check the --devices addresses against the scan results.")
+        chosen = [by_ip[ip] for ip in selected]
         if not chosen:
             raise ValueError("Select at least one device to test.")
         self.stats = measure_devices(chosen, progress=progress)

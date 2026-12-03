@@ -91,7 +91,7 @@ def _ping_check(ip: str, label: str) -> Tuple[bool, str]:
 
 
 def check_gateway(ctx: Dict) -> Tuple[bool, str]:
-    gateway = get_default_gateway()
+    gateway = get_default_gateway(ctx.get("local_ip"))
     if not gateway:
         return False, "No default gateway is configured."
     ctx["gateway"] = gateway
