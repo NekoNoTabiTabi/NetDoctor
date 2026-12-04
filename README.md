@@ -1,51 +1,66 @@
 # NetDoctor - Network Monitoring and Performance Analysis System
 
-Python 3.9+ (standard library only). Implements the *NetDoctor Final Technical Report*; see
-`docs/GAP_ANALYSIS.md` for how each documented requirement is met and which choices are
-implementation decisions.
+Python 3.10+ with Tkinter. The application uses the Python standard library except for **ReportLab**, which generates PDF reports.
 
-## Run
+## Install and run
 
 ```bash
-python main.py                    # Tkinter GUI
+python -m pip install -r requirements.txt
+python main.py                    # sign-in screen, then Tkinter GUI
 python main.py --cli              # console mode: scan, test, score, report
 python main.py --cli --diagnose   # layer-by-layer diagnosis only
 python main.py --cli --network 192.168.1.0/28 --devices 192.168.1.1 --save-baseline
 ```
 
-`--save-baseline` asks for confirmation before trusting every detected device; add `--yes` to
-skip the question (required when there is no terminal).
+Tkinter ships with the python.org installers; on Linux install it with `sudo apt install python3-tk iputils-ping net-tools traceroute`. Use only on networks and devices you own or are authorised to assess.
 
-No `pip install` is needed. Tkinter ships with the python.org installers; on Linux:
-`sudo apt install python3-tk iputils-ping net-tools`.
-Administrator rights are **not** required.
+### First sign-in
 
-Use only on networks and devices you own or are authorised to assess.
+On first GUI launch, NetDoctor creates a default **Administrator** account named `admin` and displays a randomly generated temporary password. Sign in with it and change the password before entering the application. Passwords are stored as salted PBKDF2-HMAC-SHA256 hashes, never plain text. An Administrator can create Regular accounts from **Admin Tools**; each new Regular account must change its temporary password at first sign-in. The account store is `data/users.json`.
 
-## Layout
+## User roles
 
-```
-main.py                 entry point (GUI, or --cli)
+- **Regular:** can view the network map, device details, statistics, diagnosis, security recommendations, reports, and Ask NetDoctor. Administrator controls remain visible but disabled with an “Administrator only” tooltip.
+- **Administrator:** has the same views plus continuous ping, traceroute, account creation, and Windows Firewall actions.
+
+## GUI workflow
+
+1. Sign in. Scan the authorised network.
+2. Use the interactive **Network Map** to select a device. Nodes show hostname and IP, status symbol/text, and status colour. The device panel shows MAC, vendor, latency, loss, open ports, and baseline status.
+3. Test the selected device, run layer diagnosis, save a trusted baseline, and review statistics and recommendations.
+4. Administrators can use **Admin Tools** for continuous ping and traceroute. On Windows, “Block on this computer” adds inbound/outbound rules to this computer's Windows Firewall only. Blocking the gateway or this computer's own IP is refused; confirmation and an audit entry are required. **Allow this IP** removes the NetDoctor rules. This is not ARP spoofing and does not affect the router or other devices. Firewall changes require Windows Administrator privileges; the feature is unavailable on non-Windows systems.
+5. **Reports** provides an on-screen preview, default-printer dispatch, and PDF export. The original TXT and HTML reports remain available through **Generate report**.
+6. **Ask NetDoctor** retrieves answers offline from `docs/project_knowledge.md`. It is a keyword-based project Q&A helper, not a generative or internet-connected AI service.
+
+## Project layout
+
+```text
+main.py                         entry point (GUI login or --cli)
 netdoctor/
-  discovery.py          local IP, range (/24 default, max 1,022 hosts), gateway (picks the route that
-                        serves the local IP when several exist), ping sweep + ARP, hostnames
-  pinger.py             OS ping, 10 requests, min/avg/max/jitter, loss from sent vs received
-  stats.py              measure selected devices in parallel -> statistics table
-  portscan.py           TCP checks on 21, 22, 23, 80, 443, 3389
-  security.py           recommendations (100 % unreachable, >=20 % loss, >=100 ms, FTP/Telnet, unknown)
-  health.py             network health score 0-100
-  diagnostics.py        5-stage layer-by-layer diagnosis (stops at first failure)
-  baseline.py           trusted-device baseline (JSON, MAC first, IP fallback)
-  report.py             text + HTML reports
-  oui.py                MAC prefix -> vendor
-  gui.py                Tkinter interface (worker threads + queue)
-  session.py            shared workflow used by GUI and console
-  config.py             every threshold/default, tagged [DOC] or [IMPL]
-tests/test_netdoctor.py 61 unittest cases
-data/baseline.json      created when you save a baseline
-reports/                generated .txt / .html reports
-logs/netdoctor.log      rotating log
-docs/                   GAP_ANALYSIS.md and GUI screenshots
+  auth.py                       PBKDF2 password hashing, accounts, permission API
+  map_layout.py                 pure network-map node geometry
+  admin_tools.py                 continuous ping and traceroute helpers/parsers
+  firewall.py                   local Windows Firewall rules and audit log
+  knowledge.py                  offline keyword retrieval
+  hci.py                        WCAG contrast calculations and palette pairs
+  discovery.py, pinger.py, ...  existing discovery, tests, reports and workflow modules
+  gui.py                        Tkinter interface
+  report.py                     TXT, HTML, PDF, preview/print support
+  session.py                    shared workflow for GUI and CLI
+data/
+  baseline.json                 created when a trusted baseline is saved
+  users.json                    created on first GUI run; hashed passwords only
+  audit.log                     created after a firewall action
+reports/                        generated report files
+logs/                           rotating application log
+docs/
+  GAP_ANALYSIS.md                original report-to-code review plus implementation notes
+  USER_REQUIREMENTS_TRACEABILITY.md
+  project_knowledge.md           editable source for Ask NetDoctor
+  screenshots/                   legacy v2 screenshots (replace with v3 captures before presentation)
+ tests/
+  test_netdoctor.py              original core tests
+  test_enhancements.py           new authentication, admin, map, PDF and HCI tests
 ```
 
 ## Tests
@@ -54,10 +69,12 @@ docs/                   GAP_ANALYSIS.md and GUI screenshots
 python -m unittest discover -s tests -t . -v
 ```
 
-## GUI workflow
+The enhancement tests use temporary files and mocked subprocess output, including default-printer dispatch. They do not send live pings, run real traceroutes, or change the host firewall. See `docs/USER_REQUIREMENTS_TRACEABILITY.md` for the objective-to-feature-to-test matrix and the manual verification boundary.
 
-1. **Scan Network** - detects local IP, range, gateway; lists devices (hostname, IP, MAC, vendor, how detected, status, trust).
-2. Select one or more devices (Ctrl/Shift-click) and **Test Selected Devices** - 10 pings each plus TCP port checks; statistics, health score and alerts update.
-3. **Run Layer Diagnosis** - independent of the above.
-4. **Save Trusted Baseline** - once you recognise every listed device.
-5. **Generate Report** - writes `.txt` and `.html` (print the HTML to PDF if you need a PDF).
+## Security and verification notes
+
+- Protect `data/users.json` and `data/audit.log` with appropriate operating-system file permissions. The user store contains password hashes and salts, not plain-text passwords.
+- The default Administrator password is generated randomly and displayed only during first-run bootstrap. Store it securely until changed.
+- Continuous ping and traceroute are Administrator-only diagnostic tools; use them only on networks you are authorised to assess.
+- Firewall actions apply to **this computer's Windows Firewall only**. They do not block an IP at the router or across the LAN.
+- Actual Windows Firewall enforcement, elevation handling, real-LAN discovery, and physical printer output require manual testing on the target machines. Automated tests mock operating-system commands.

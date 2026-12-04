@@ -110,3 +110,7 @@ class MonitoringSession:
     # ----------------------------------------------------------- 6. report
     def generate_report(self, directory: Path | str = config.REPORT_DIR) -> Tuple[Path, Path]:
         return save_reports(self, directory)
+
+    def generate_pdf(self, path: Path | str) -> Path:
+        from .report import save_pdf
+        return save_pdf(self, path)
