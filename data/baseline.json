@@ -1,30 +1,12 @@
 {
   "version": 1,
-  "saved_at": "2026-11-17T08:29:48",
+  "saved_at": "2026-12-04T20:09:36",
   "devices": [
     {
-      "ip": "192.168.254.100",
-      "mac": "06:0a:8a:13:d9:2b",
+      "ip": "192.168.254.104",
+      "mac": "4e:b4:13:d3:4e:ac",
       "hostname": "Unknown",
       "vendor": "Private/randomized address"
-    },
-    {
-      "ip": "192.168.254.101",
-      "mac": "c6:20:02:00:37:3e",
-      "hostname": "Unknown",
-      "vendor": "Private/randomized address"
-    },
-    {
-      "ip": "192.168.254.106",
-      "mac": null,
-      "hostname": "Au31",
-      "vendor": "Unknown"
-    },
-    {
-      "ip": "192.168.254.254",
-      "mac": "98:a9:42:b4:d3:eb",
-      "hostname": "Unknown",
-      "vendor": "Unknown"
     }
   ]
 }

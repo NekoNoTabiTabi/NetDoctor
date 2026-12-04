@@ -12,3 +12,8 @@
 2026-12-04 07:14:50,343 INFO    netdoctor.session: local 192.168.254.103, network 192.168.254.0/24, gateway 192.168.254.254
 2026-12-04 07:38:40,613 INFO    netdoctor.session: local 192.168.254.103, network 192.168.254.0/24, gateway 192.168.254.254
 2026-12-04 07:38:49,400 INFO    netdoctor.session: local 192.168.254.103, network 192.168.254.0/24, gateway 192.168.254.254
+2026-12-04 20:04:45,978 INFO    netdoctor.session: local 192.168.254.103, network 192.168.254.0/24, gateway 192.168.254.254
+2026-12-04 20:05:09,240 INFO    netdoctor.session: local 192.168.254.103, network 192.168.254.0/24, gateway 192.168.254.254
+2026-12-04 20:09:33,822 INFO    netdoctor.baseline: baseline saved: 1 device(s) -> C:\Users\User\Documents\4th_Year_1st_Sem\CCS_234_Networks\NetDoctor\data\baseline.json
+2026-12-04 20:09:36,357 INFO    netdoctor.baseline: baseline saved: 1 device(s) -> C:\Users\User\Documents\4th_Year_1st_Sem\CCS_234_Networks\NetDoctor\data\baseline.json
+2026-12-04 20:10:32,817 INFO    netdoctor.session: local 192.168.254.103, network 192.168.254.0/24, gateway 192.168.254.254
