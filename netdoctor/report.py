@@ -1,4 +1,4 @@
-"""Report generator: text and HTML (report, "Trusted-device baseline and reporting").
+"""Report generator: text, HTML and PDF (report, "Trusted-device baseline and reporting").
 
 Contents: date/time, local IP, network range, detected devices, ping results,
 performance summary, network health score, diagnostic outcome, recommendations.
@@ -18,7 +18,7 @@ from .portscan import port_label
 from .stats import TABLE_HEADERS
 
 DEVICE_HEADERS = ("Hostname", "IP Address", "MAC Address", "Vendor", "Detected via",
-                  "Status", "Trust")      # same columns as the GUI device list
+                  "Status", "Trust")      # same device and trust details shown in the map panel
 
 
 class ReportError(Exception):
@@ -188,3 +188,78 @@ def save_reports(session, directory: Path | str = config.REPORT_DIR) -> Tuple[Pa
     except OSError as exc:
         raise ReportError(f"Could not write report to {directory}: {exc}") from exc
     return txt, htm
+
+
+def save_pdf(session, path: Path | str) -> Path:
+    """Create a tagged, readable PDF report using ReportLab."""
+    if not session.devices:
+        raise ReportError("There is no scan data to report. Scan the network first.")
+    try:
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4, landscape
+        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+        from reportlab.lib.units import mm
+        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        styles = getSampleStyleSheet()
+        styles.add(ParagraphStyle(name="SectionHeading", parent=styles["Heading2"],
+                                  textColor=colors.HexColor("#1F4E79"), spaceBefore=10))
+        styles.add(ParagraphStyle(name="SmallCell", parent=styles["BodyText"], fontSize=7,
+                                  leading=9, wordWrap="CJK"))
+        story = [Paragraph("NetDoctor - Network Monitoring Report", styles["Title"]),
+                 Spacer(1, 5 * mm)]
+        for title, table, lines in _sections(session):
+            block = [Paragraph(html.escape(title), styles["SectionHeading"])]
+            if title == "Network Health Score" and session.health:
+                block.append(Paragraph(f"<b>{session.health.score} / 100 ({html.escape(session.health.rating)})</b>", styles["BodyText"]))
+            if table:
+                headers, rows = table
+                data = [[Paragraph(html.escape(str(x)), styles["SmallCell"]) for x in headers]]
+                data.extend([[Paragraph(html.escape(str(x)), styles["SmallCell"]) for x in row]
+                             for row in rows])
+                col_count = len(headers)
+                widths = [((landscape(A4)[0] - 30 * mm) / col_count)] * col_count
+                tbl = Table(data, repeatRows=1, colWidths=widths, hAlign="LEFT")
+                tbl.setStyle(TableStyle([
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E79")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("GRID", (0, 0), (-1, -1), .35, colors.HexColor("#C5D0DC")),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F2F6FA")]),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                ]))
+                block.append(tbl)
+            for line in lines:
+                block.append(Paragraph(html.escape(str(line)), styles["BodyText"]))
+            story.append(KeepTogether(block))
+        doc = SimpleDocTemplate(str(path), pagesize=landscape(A4),
+                                rightMargin=15 * mm, leftMargin=15 * mm,
+                                topMargin=14 * mm, bottomMargin=14 * mm)
+        doc.build(story)
+        if not path.exists() or path.stat().st_size == 0:
+            raise ReportError("The PDF file was not created successfully.")
+        return path
+    except ReportError:
+        raise
+    except Exception as exc:
+        raise ReportError(f"Could not create PDF report: {exc}") from exc
+
+
+def print_report(path: Path | str) -> None:
+    """Send an existing report to the operating system's default printer."""
+    import platform
+    import subprocess
+    import os
+    path = str(Path(path).resolve())
+    system = platform.system()
+    try:
+        if system == "Windows":
+            os.startfile(path, "print")  # type: ignore[attr-defined]
+        elif system == "Darwin":
+            subprocess.run(["lp", path], check=True, capture_output=True, text=True)
+        else:
+            subprocess.run(["lp", path], check=True, capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ReportError(f"Could not send the report to the default printer. Check that a printer is installed and ready: {exc}") from exc

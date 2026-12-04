@@ -1,8 +1,8 @@
 # NetDoctor - Documentation vs. Implementation Gap Analysis
 
 **Source of truth:** *NetDoctor: Network Monitoring and Performance Analysis System - Final Technical Report (v2.3)* (text, Tables 1-3, Figures 1-3).
-**Code reviewed:** the first implementation (`netmon` v1), which was built from a different brief and matched about a third of the report, and the current implementation (v2, this repository).
-**Result:** v2 implements the report. Every deviation is listed in Sections 3, 4 and 7.
+**Code reviewed:** the original report-aligned implementation (v2) and the role/map/administrator/report/assistant/HCI enhancements (v3, this repository).
+**Result:** this document retains the v2 report-to-code history. The v3 feature set and current verification boundary are recorded in `USER_REQUIREMENTS_TRACEABILITY.md` and `project_knowledge.md`.
 
 ---------------------------------------------------------------------------
 
@@ -12,8 +12,8 @@ The report wins. Each row says what changed in v2 and what you lose.
 
 | # | Original brief / v1 | Report | v2 follows the report, so... |
 |---|---|---|---|
-| C1 | scapy, pandas, reportlab, customtkinter | Table 1: Python 3 **standard library only**, tkinter | All four third-party libraries removed. No `pip install` needed. |
-| C2 | PDF report | "Reports are generated in text and HTML formats" | `report.py` writes `.txt` and `.html`. The HTML has print CSS, so a browser's *Print -> Save as PDF* gives a clean PDF. No native PDF. |
+| C1 | scapy, pandas, reportlab, customtkinter | Tkinter remains the GUI; ReportLab is now used for PDF export | scapy, pandas and customtkinter remain absent. Install ReportLab from `requirements.txt`. |
+| C2 | PDF report | Text, HTML and PDF outputs are now supported | `report.py` retains `.txt` and `.html` and adds native PDF generation, preview, and default-printer dispatch. |
 | C3 | SQLite scan history (3 tables) | State is `baseline.json` + report files only (Figure 1) | `database.py` and the History tab removed. |
 | C4 | Ping count selectable 4-50 (default 4) | "sends **ten** ping requests" (Figure 2) | Fixed at `config.PING_COUNT = 10`; selector removed. |
 | C5 | Min/Max/Avg latency required | Objective 3 lists avg, max, loss (no min); Table 2 says `pinger.py` computes min | Minimum kept as a column (superset of both). Remove it from `stats.TABLE_HEADERS` if you want Objective 3 literally. |
@@ -225,9 +225,9 @@ for chk in checks:
 1. **Documentation:** 19 unit tests in `tests/test_netdoctor.py` covering ping parsing (Windows, Linux), loss/latency maths, subnets, ARP parsing, vendor lookup, health score, security rules, baseline handling, report sections.
 2. **v1:** 19 pytest tests in `tests/test_core.py` testing different things.
 3. **Gap:** Wrong file, framework and coverage.
-4. **Change:** `tests/test_netdoctor.py` using `unittest` (stdlib). **61 tests**, all passing, covering every area the report lists plus macOS output, thresholds at exact boundaries, diagnosis stop-at-first-failure and HTML escaping.
-5. **Code:** `tests/test_netdoctor.py`.
-6. **Test:** `python -m unittest discover -s tests -t . -v`. **The report's "19" is out of date and should state the current count (61).**
+4. **Change:** `tests/test_netdoctor.py` using `unittest` (stdlib). **61 v2 tests** at the time of that review, covering the original report scope. The current v3 suite contains 80 tests including 19 enhancement tests; run the command in README for the current result.
+5. **Code:** `tests/test_netdoctor.py` (v2 core) and `tests/test_enhancements.py` (v3 additions).
+6. **Test:** `python -m unittest discover -s tests -t . -v`. **The report's "19" is out of date; the current v3 suite has 80 tests.**
 
 ---------------------------------------------------------------------------
 
@@ -256,7 +256,7 @@ for chk in checks:
 
 1. **Figure 2 says "Run checks from Layer 1 upward"**, but there is no Layer 1 check and, by Table 3, the five stages map to Layers 3, 3, 3, 7, 4 - not ascending. v2 labels stages 1-5 and shows the Table 3 layer only as information.
 2. **Objective 3 omits minimum latency** while Table 2 says `pinger.py` computes it.
-3. **"19 unit tests"** is out of date (the suite now has 61).
+3. **"19 unit tests"** is out of date (the v2 suite had 61; the v3 suite now has 80).
 4. **Chapter 4 is referenced** ("should be presented separately in Chapter 4") but the file ends at Chapter 3. Objective 7 (Wireshark) can only be evidenced there; v2 sends ICMP echo and TCP SYN traffic you can capture with filters `icmp` and `tcp.port in {21 22 23 80 443 3389}`.
 5. **Table 3 appears before Tables 1 and 2**, and Figure captions are duplicated ("Figure 1." / "Figure 2." appear twice).
 6. **Figure 3** is headed "seven use cases" but captioned "nine use cases" (7 user-initiated + 2 included; both are right, but say so once).
@@ -266,15 +266,17 @@ for chk in checks:
 
 ## 5. What was verified and what was not
 
-| Verified here (Linux sandbox, Python 3.12) | Not verified |
+| Verified in the current v3 workspace | Not verified in this workspace |
 |---|---|
-| 61 unit tests pass | Live behaviour on **Windows and macOS** (ping/arp/route parsing is tested against sample output only) |
-| Console mode against real `ping`, `route`, `arp` | Discovery on a **real multi-device LAN** (sandbox has only a gateway and loopback) |
-| Full GUI flow under a virtual display: scan, multi-select test, diagnosis, baseline, report, screenshots | Diagnosis stages 4-5 against the real internet (mocked only) |
-| Diagnosis stops at stage 3 with later stages skipped | Wireshark capture comparison (Objective 7: manual) |
-| Text and HTML reports generated and inspected | |
+| 80 unit tests pass, including mocked ping/traceroute/firewall calls, PDF creation, password hashing, permissions, map geometry and WCAG contrast calculations | Discovery and monitoring on a real multi-device LAN |
+| Tkinter smoke test under a virtual display: login window construction; Regular and Administrator GUI construction; Regular administrative controls disabled; map selection and detail panel update | Actual Windows Firewall enforcement, elevation prompts and rule removal on a Windows workstation |
+| PDF output exists and is non-empty; TXT/HTML report tests still pass | Physical default-printer output on Windows, Linux or macOS |
+| Windows, Linux and macOS traceroute sample text is parsed by unit tests | Live traceroute execution and hop results on each target operating system |
+| Continuous ping uses fake Windows/Linux ping output; worker stop logic and RTO statistics are unit-tested without a live network | Timing, stop responsiveness and intermittent-loss detection against real authorised devices |
 
-Run the console mode and the manual checklist on your own network before submitting; screenshots in `docs/screenshots/` come from a loopback test and show test data only.
+The earlier v2 verification claims (61 tests, the multi-select device-list GUI flow, and the v2 screenshots) are historical and are not evidence of v3 live-network or platform behaviour. The screenshots in `docs/screenshots/` are legacy v2 device-list screenshots; replace them with reviewed v3 captures before final presentation. A separate Final Technical Report document was not included in the uploaded repository, so this audit covers the included README and gap-analysis document only.
+
+---------------------------------------------------------------------------
 
 ---------------------------------------------------------------------------
 
@@ -309,7 +311,7 @@ Run the console mode and the manual checklist on your own network before submitt
 | D4 | Figure 2: baseline comparison happens after the pings | The comparison runs for all discovered devices straight after the scan, so unknown-device alerts appear before any test | Reorder the figure, or note that the check covers all discovered devices |
 | D5 | Objective 3 omits minimum latency | Minimum latency is shown (Table 2 says `pinger.py` computes it) | Add "minimum" to Objective 3 |
 | D6 | Table 2: `pinger.py` computes jitter | Jitter is computed per device and its average is now shown in the GUI summary, the console and the report's performance summary. It is informational only: it is not in the per-device table (the report fixes those columns) and not in the score | State in the report that jitter appears in the summary and is not scored |
-| D7 | "19 unit tests" | 61 tests (macOS parsing, exact threshold boundaries, gateway selection, randomized MACs, jitter and the CLI baseline confirmation are included) | Update the number and the coverage list |
+| D7 | "19 unit tests" | 61 tests in v2; 80 tests in v3 after the new authentication, admin-tool, PDF and HCI tests | Keep the original v2 count as historical context; use 80 for the current suite |
 | D8 | Table 2 lists 12 modules | A 13th, `session.py`, runs the shared workflow for the GUI and the console (see G-17) | Add it to Table 2 and Figure 1 |
 
 ### 7.2 Changes made after the first review
@@ -324,3 +326,19 @@ Run the console mode and the manual checklist on your own network before submitt
 | Unknown-device warning explains private (randomized) MAC addresses (`oui.is_randomized_mac`) | Phones and laptops rotate Wi-Fi addresses, so they appeared as unexplained "unknown" devices. They are still flagged (as a Warning) but the message says what is likely going on and how to keep the device recognisable. |
 | Average jitter added to the performance summary (GUI, console, TXT/HTML report) | It was computed but never shown. Informational only, not part of the score. |
 | HTML report notes are marked with a `Note` type instead of searching the text for "preliminary" / "project-defined" | The old check would silently restyle (or stop styling) any line if its wording changed. |
+
+---------------------------------------------------------------------------
+
+## 8. v3 implementation addendum (December 2026)
+
+The original v2 gap analysis above is historical and should not be read as a description of every current GUI feature. The current application also includes:
+
+- Sign-in with Regular and Administrator roles; salted PBKDF2-HMAC-SHA256 password hashes; a generated first-run Administrator password and forced change; an Administrator-only account creation action for Regular accounts.
+- An interactive Tkinter Canvas network map in place of the device table. Device positions are calculated in `netdoctor/map_layout.py`, independent of Tkinter.
+- Administrator-only continuous ping and traceroute tools. Continuous ping reuses `pinger.parse_ping_output`; traceroute validates the IP and passes argument lists to the OS command.
+- Windows-only, reversible local firewall rules prefixed `NetDoctor-`, with protected gateway/local addresses, confirmation, audit logging, and explicit elevation feedback. No ARP spoofing is implemented.
+- On-screen report preview, PDF export and default-printer dispatch while retaining TXT/HTML. ReportLab is the sole additional runtime dependency.
+- Offline keyword retrieval from the editable `docs/project_knowledge.md`; this is not a generative AI service.
+- HCI contrast checks and documented principles.
+
+The v3 automated suite is authoritative for what is covered in tests. Mocked subprocess tests do not prove real firewall enforcement or traceroute behaviour on a target host; PDF creation does not prove physical printer output. See `docs/USER_REQUIREMENTS_TRACEABILITY.md` for the full objective/feature/file/test matrix and manual verification limits.

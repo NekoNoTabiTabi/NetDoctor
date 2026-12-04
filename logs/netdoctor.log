@@ -10,3 +10,5 @@
 2026-11-17 08:29:48,255 INFO    netdoctor.baseline: baseline saved: 4 device(s) -> C:\Users\User\Documents\4th_Year_1st_Sem\CCS_234_Networks\NetDoctor\data\baseline.json
 2026-12-04 07:13:06,069 INFO    netdoctor.session: local 192.168.254.103, network 192.168.254.0/24, gateway 192.168.254.254
 2026-12-04 07:14:50,343 INFO    netdoctor.session: local 192.168.254.103, network 192.168.254.0/24, gateway 192.168.254.254
+2026-12-04 07:38:40,613 INFO    netdoctor.session: local 192.168.254.103, network 192.168.254.0/24, gateway 192.168.254.254
+2026-12-04 07:38:49,400 INFO    netdoctor.session: local 192.168.254.103, network 192.168.254.0/24, gateway 192.168.254.254

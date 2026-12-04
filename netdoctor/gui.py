@@ -1,12 +1,12 @@
 """Tkinter interface (report, "Graphical interface").
 
-Shows: local IP, network range, default gateway, discovered-device list,
-performance statistics, diagnostic output, security recommendations and the
-network health score. Devices can be multi-selected for testing.
+Shows: local IP, network range, default gateway, an interactive network map,
+performance statistics, diagnostic output, security recommendations, reports,
+and an offline project Q&A panel. One map node is selected at a time.
 
-Look and feel: a "clinic chart" theme (warm paper, ink sidebar, one coral
-accent). Standard library only: every widget is Tk/ttk, the health ring, the
-link-pulse monitor and the diagnosis timeline are drawn on canvases.
+Look and feel: a "clinic chart" theme (warm paper, ink sidebar, restrained
+accent). Every GUI widget is Tk/ttk; maps, charts, the health ring, the link-pulse
+monitor and the diagnosis timeline are drawn on canvases.
 
 Threading: scanning/measuring run in worker threads. Workers never touch
 widgets; they put messages on ``self.queue`` and the main thread drains it in
@@ -17,49 +17,53 @@ highlighted.
 from __future__ import annotations
 
 import logging
+import platform
 import queue
 import random
 import threading
 import tkinter as tk
 from collections import deque
 from tkinter import font as tkfont
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Callable, Optional
 
-from . import config
+from . import auth, config
+from . import admin_tools, firewall, knowledge, map_layout
 from .baseline import BaselineError
 from .discovery import DiscoveryError
 from .pinger import PingError
-from .report import ReportError
+from .report import ReportError, build_text, print_report, save_pdf
 from .session import MonitoringSession
 from .stats import TABLE_HEADERS
 
 log = logging.getLogger(__name__)
 
 # ------------------------------------------------------------------ palette
-INK, INK_2, INK_FG, INK_MUTED = "#18212B", "#243241", "#E9E4D8", "#8E9AA8"
+INK, INK_2, INK_FG, INK_MUTED = "#18212B", "#243241", "#E9E4D8", "#AAB5C2"
 PAPER, CARD, ZEBRA, LINE = "#F3EFE6", "#FFFDF8", "#FAF6EC", "#DED7C7"
-TEXT, MUTED = "#1B2430", "#7B7566"
-ACCENT, ACCENT_DK, ACCENT_LT = "#E4572E", "#C74522", "#F6D9CF"
-OK, WARN, BAD = "#2F8F5B", "#B97800", "#C2362B"
+TEXT, MUTED = "#1B2430", "#625B4F"
+ACCENT, ACCENT_DK, ACCENT_LT = "#963417", "#76290F", "#F6D9CF"
+OK, WARN, BAD = "#1F653D", "#704500", "#8E201B"
 CHIP = {"ok": ("#E1F0E6", OK), "warn": ("#FBEBC8", WARN),
         "bad": ("#F8DAD5", BAD), "info": ("#E8E3D6", "#4A4538")}
 ROW = {"bad": ("#FBE3E0", "#8C1C13"), "warn": ("#FDF0D5", "#7A4B00")}
-RATING_COLORS = {"Excellent": OK, "Good": "#3E9B6B", "Fair": WARN, "Poor": BAD}
-EXPECTED_ERRORS = (DiscoveryError, PingError, BaselineError, ReportError, ValueError)
+RATING_COLORS = {"Excellent": OK, "Good": OK, "Fair": WARN, "Poor": BAD}
+EXPECTED_ERRORS = (DiscoveryError, PingError, BaselineError, ReportError, ValueError,
+                   firewall.FirewallError, auth.AuthenticationError, RuntimeError)
 
 AUTH_NOTICE = ("NetDoctor sends ping requests and TCP connection attempts.\n\n"
                "Use it only on networks and devices you own or are authorised to assess.\n\n"
                "Continue?")
 
-PAGES = (("devices", "Devices"), ("stats", "Statistics"),
-         ("diag", "Diagnosis"), ("recs", "Security"))
+PAGES = (("devices", "Network Map"), ("stats", "Statistics"),
+         ("diag", "Diagnosis"), ("recs", "Security"),
+         ("admin", "Admin Tools"), ("reports", "Reports"), ("ask", "Ask NetDoctor"))
 
 # One heartbeat (P wave, QRS complex, T wave), drawn by the link-pulse monitor.
 BEAT = (0, 0, .05, .12, .17, .12, .05, 0, 0, -.1, .18, 1.0, .3, -.32, -.08, 0, 0,
         .05, .12, .2, .26, .28, .24, .16, .08, .02, 0)
 PULSE = {   # mode: (trace colour, caption)
-    "idle": ("#6F7C8C", "AWAITING SIGNAL"), "busy": ("#FF8A65", "PROBING"),
+    "idle": ("#AAB5C2", "AWAITING SIGNAL"), "busy": ("#FF8A65", "PROBING"),
     "ok": ("#5EDC9A", "STEADY"), "warn": ("#F2B84B", "IRREGULAR"),
     "bad": ("#FF6B5E", "CRITICAL")}
 
@@ -111,9 +115,31 @@ def fill(tree: ttk.Treeview, rows) -> None:
         tree._empty.place(relx=.5, rely=.4, anchor="center")
 
 
+class ToolTip:
+    """Small hover tooltip for disabled controls (which cannot receive clicks)."""
+    def __init__(self, widget, text):
+        self.widget, self.text, self.tip = widget, text, None
+        widget.bind("<Enter>", self.show, add="+")
+        widget.bind("<Leave>", self.hide, add="+")
+        widget.bind("<FocusIn>", self.show, add="+")
+        widget.bind("<FocusOut>", self.hide, add="+")
+
+    def show(self, _event=None):
+        if self.tip or not self.text:
+            return
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.wm_overrideredirect(True)
+        self.tip.wm_geometry(f"+{self.widget.winfo_rootx()+8}+{self.widget.winfo_rooty()+self.widget.winfo_height()+4}")
+        tk.Label(self.tip, text=self.text, bg="#18212B", fg="#FFFFFF",
+                 padx=8, pady=4, font=("TkDefaultFont", 9)).pack()
+
+    def hide(self, _event=None):
+        if self.tip:
+            self.tip.destroy()
+            self.tip = None
+
+
 class NetDoctorApp(tk.Tk):
-    DEVICE_COLS = ("Hostname", "IP Address", "MAC Address", "Vendor", "Detected via",
-                   "Status", "Trust")
     RING = 132
 
     def __init__(self, session: Optional[MonitoringSession] = None):
@@ -126,6 +152,11 @@ class NetDoctorApp(tk.Tk):
         self.queue: "queue.Queue" = queue.Queue()
         self.busy = False
         self.acknowledged = False
+        self.selected_device_ip = None
+        self.ping_stop = threading.Event()
+        self.ping_history = deque(maxlen=90)
+        self.ping_result = None
+        self.ping_thread = None
 
         self.f_sans = pick_font(("Segoe UI", "Inter", "SF Pro Text", "Helvetica Neue",
                                  "DejaVu Sans"), "sans-serif")
@@ -153,8 +184,13 @@ class NetDoctorApp(tk.Tk):
         self.after(100, self._poll_queue)
         self.after(40, self._tick_pulse)
         self.after(300, self.detect_network)
+        self.protocol("WM_DELETE_WINDOW", self._close_app)
 
     # ----------------------------------------------------------------- styles
+    def _close_app(self):
+        self.ping_stop.set()
+        self.destroy()
+
     def _build_styles(self):
         st = ttk.Style(self)
         st.theme_use("clam")
@@ -178,10 +214,10 @@ class NetDoctorApp(tk.Tk):
                 ("Primary", ACCENT, "#FFFFFF", ACCENT_DK, ACCENT),
                 ("Ghost", CARD, TEXT, "#EFE9DB", LINE)):
             st.configure(f"{name}.TButton", background=bg, foreground=fg, bordercolor=bd,
-                         lightcolor=bg, darkcolor=bg, focuscolor=bg, borderwidth=1,
+                         lightcolor=bg, darkcolor=bg, focuscolor=ACCENT_DK, borderwidth=1,
                          padding=(16, 9), font=(self.f_sans, 10, "bold"), relief="flat")
             st.map(f"{name}.TButton", background=[("disabled", "#E9E3D5"), ("active", hover)],
-                   foreground=[("disabled", "#A8A290")], bordercolor=[("disabled", LINE)])
+                   foreground=[("disabled", MUTED)], bordercolor=[("disabled", LINE)])
         st.configure("Chart.TEntry", fieldbackground=CARD, bordercolor=LINE,
                      lightcolor=LINE, darkcolor=LINE, padding=8, foreground=TEXT,
                      insertcolor=TEXT)
@@ -229,7 +265,7 @@ class NetDoctorApp(tk.Tk):
                 w.bind("<Leave>", lambda _e: self._style_nav())
 
         tk.Label(side, text="Use only on networks you are\nauthorised to assess.",
-                 bg=INK, fg="#5F6C7A", justify="left", font=(self.f_sans, 8)
+                 bg=INK, fg=INK_MUTED, justify="left", font=(self.f_sans, 8)
                  ).pack(side="bottom", anchor="w", padx=22, pady=(0, 18))
         info = tk.Frame(side, bg=INK)
         info.pack(side="bottom", fill="x", padx=22, pady=(0, 18))
@@ -237,6 +273,9 @@ class NetDoctorApp(tk.Tk):
         self.lbl_ip = self._info_row(info, "THIS HOST")
         self.lbl_net = self._info_row(info, "SUBNET")
         self.lbl_gw = self._info_row(info, "GATEWAY")
+        user = auth.current_user() or {"username": "Unknown"}
+        tk.Label(side, text=f"SIGNED IN: {user['username']}", bg=INK, fg=INK_MUTED,
+                 anchor="w", font=(self.f_sans, 8, "bold")).pack(side="bottom", fill="x", padx=22, pady=(0, 8))
 
     def _info_row(self, parent, caption) -> tk.Label:
         tk.Label(parent, text=caption, bg=INK, fg=INK_MUTED, anchor="w",
@@ -421,7 +460,7 @@ class NetDoctorApp(tk.Tk):
             if n > 1:
                 c.create_line(*pts, fill=color, width=2, joinstyle="round",
                               capstyle="round", tags="trace")
-            c.create_text(14, 14, text="LINK PULSE", anchor="w", fill="#5F6C7A", tags="caption",
+            c.create_text(14, 14, text="LINK PULSE", anchor="w", fill=INK_MUTED, tags="caption",
                           font=(self.f_sans, 8, "bold"))
             c.create_text(w - 14, 14, text=caption, anchor="e", fill=color, tags="caption",
                           font=(self.f_mono, 9, "bold"))
@@ -441,15 +480,52 @@ class NetDoctorApp(tk.Tk):
             f.grid(row=0, column=0, sticky="nsew")
             self.frames[key] = f
 
-        # Devices (multi-select: "Users can select multiple devices")
-        self.lbl_devices = self._page_header(self.frames["devices"], "Devices on the network",
-                                             "Ctrl/Shift-click to select several")
-        self.tree_devices = make_tree(
-            self.frames["devices"], self.DEVICE_COLS,
-            {"Hostname": 140, "IP Address": 125, "MAC Address": 140, "Vendor": 195,
-             "Detected via": 95, "Status": 105, "Trust": 120},
-            "Nothing scanned yet.\nPress Scan network to see who is on the line.",
-            selectmode="extended")
+        # Interactive network map replaces the former device list.
+        self.lbl_devices = self._page_header(self.frames["devices"], "Network map",
+                                             "Select a node to inspect the device")
+        map_body = tk.Frame(self.frames["devices"], bg=CARD)
+        map_body.pack(fill="both", expand=True, padx=18, pady=(0, 8))
+        map_body.columnconfigure(0, weight=3)
+        map_body.columnconfigure(1, weight=2)
+        map_body.rowconfigure(0, weight=1)
+        self.canvas_map = tk.Canvas(map_body, bg="#F7F4EC", highlightthickness=1,
+                                    highlightbackground=LINE, takefocus=True)
+        self.canvas_map.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        self.canvas_map.bind("<Configure>", lambda _e: self._draw_network_map())
+        self.canvas_map.bind("<FocusIn>", lambda _e: self.canvas_map.configure(highlightbackground=ACCENT))
+        self.canvas_map.bind("<FocusOut>", lambda _e: self.canvas_map.configure(highlightbackground=LINE))
+        self.info_panel = tk.Frame(map_body, bg="#F7F1E3", highlightbackground=LINE,
+                                   highlightthickness=1, padx=14, pady=12)
+        self.info_panel.grid(row=0, column=1, sticky="nsew")
+        tk.Label(self.info_panel, text="DEVICE DETAILS", bg="#F7F1E3", fg=TEXT,
+                 font=(self.f_sans, 10, "bold")).pack(anchor="w", pady=(0, 8))
+        self.device_info_vars = {}
+        for field in ("Name", "IP", "MAC", "Vendor", "Latency", "Loss", "Open ports", "Baseline status"):
+            row = tk.Frame(self.info_panel, bg="#F7F1E3")
+            row.pack(fill="x", pady=3)
+            tk.Label(row, text=field, width=14, anchor="w", bg="#F7F1E3", fg=MUTED,
+                     font=(self.f_sans, 9, "bold")).pack(side="left")
+            var = tk.StringVar(value="—")
+            tk.Label(row, textvariable=var, anchor="w", justify="left", bg="#F7F1E3",
+                     fg=TEXT, font=(self.f_sans, 9), wraplength=190).pack(side="left", fill="x", expand=True)
+            self.device_info_vars[field] = var
+        actions = tk.Frame(self.info_panel, bg="#F7F1E3")
+        actions.pack(fill="x", side="bottom", pady=(12, 0))
+        self.btn_block = self._permission_button(actions, "Block on this computer",
+                                                  self.block_selected_ip, "block_ip")
+        self.btn_block.pack(fill="x", pady=3)
+        self.btn_allow = self._permission_button(actions, "Allow this IP (undo block)",
+                                                  self.allow_selected_ip, "block_ip")
+        self.btn_allow.pack(fill="x", pady=3)
+        legend = tk.Frame(self.frames["devices"], bg=CARD)
+        legend.pack(fill="x", padx=20, pady=(0, 10))
+        for cue, color, label in (("● UP / UP!", OK, "Online / unstable"), ("○ DOWN", BAD, "Offline"),
+                                  ("▲ UNKNOWN", WARN, "Not in baseline"),
+                                  ("■ ROUTER", TEXT, "Gateway")):
+            tk.Label(legend, text=cue, fg=color, bg=CARD,
+                     font=(self.f_sans, 9, "bold")).pack(side="left", padx=(0, 5))
+            tk.Label(legend, text=label, fg=MUTED, bg=CARD,
+                     font=(self.f_sans, 9)).pack(side="left", padx=(0, 18))
 
         # Statistics
         self.lbl_tested = self._page_header(self.frames["stats"], "Measured performance",
@@ -491,6 +567,358 @@ class NetDoctorApp(tk.Tk):
         detail.bind("<Configure>", lambda e: self.lbl_rec_detail.configure(
             wraplength=max(300, e.width - 60)))
         self.tree_recs.bind("<<TreeviewSelect>>", self._show_recommendation)
+
+        # Administrator tools are visible to everyone; permission controls are disabled for Regular users.
+        self._page_header(self.frames["admin"], "Administrator tools",
+                          "Select a device on the Network Map first")
+        admin_body = tk.Frame(self.frames["admin"], bg=CARD)
+        admin_body.pack(fill="both", expand=True, padx=20, pady=(0, 16))
+        ping_bar = tk.Frame(admin_body, bg=CARD)
+        ping_bar.pack(fill="x", pady=(0, 8))
+        self.lbl_ping_target = tk.Label(ping_bar, text="Target: no device selected", bg=CARD,
+                                        fg=TEXT, font=(self.f_sans, 10, "bold"))
+        self.lbl_ping_target.pack(side="left", padx=(0, 12))
+        self.btn_ping_start = self._permission_button(ping_bar, "Start test",
+                                                       self.start_continuous_ping, "continuous_ping")
+        self.btn_ping_start.pack(side="left", padx=4)
+        self.btn_ping_stop = self._permission_button(ping_bar, "Stop test",
+                                                      self.stop_continuous_ping, "continuous_ping")
+        self.btn_ping_stop.pack(side="left", padx=4)
+        self.btn_ping_stop.state(["disabled"])
+        self.lbl_ping_summary = tk.Label(admin_body, text="Sent: 0  Received: 0  Lost: 0  Min/Avg/Max: —",
+                                         bg=CARD, fg=MUTED, font=(self.f_mono, 9))
+        self.lbl_ping_summary.pack(anchor="w", pady=(0, 5))
+        self.canvas_ping = tk.Canvas(admin_body, height=145, bg="#F7F4EC",
+                                     highlightbackground=LINE, highlightthickness=1)
+        self.canvas_ping.pack(fill="x", pady=(0, 6))
+        self.txt_ping_log = tk.Text(admin_body, height=5, wrap="word", bg="#F7F4EC", fg=TEXT,
+                                    relief="flat", font=(self.f_mono, 9), state="disabled")
+        self.txt_ping_log.pack(fill="x", pady=(0, 10))
+        trace_bar = tk.Frame(admin_body, bg=CARD)
+        trace_bar.pack(fill="x", pady=(4, 5))
+        tk.Label(trace_bar, text="Traceroute to selected IP", bg=CARD, fg=TEXT,
+                 font=(self.f_sans, 10, "bold")).pack(side="left", padx=(0, 12))
+        self.btn_trace = self._permission_button(trace_bar, "Trace route",
+                                                  self.trace_selected_ip, "traceroute")
+        self.btn_trace.pack(side="left", padx=(0, 8))
+        self.btn_add_user = self._permission_button(trace_bar, "Add Regular user",
+                                                    self.add_regular_user, "manage_users")
+        self.btn_add_user.pack(side="left")
+        self.tree_trace = make_tree(admin_body, ("Hop", "IP", "Time (ms)"),
+                                    {"Hop": 80, "IP": 200, "Time (ms)": 150},
+                                    "No traceroute results yet.")
+
+        # Report delivery methods: preview, default printer, and PDF file.
+        self._page_header(self.frames["reports"], "Reports",
+                          "Text and HTML reports remain available")
+        report_actions = tk.Frame(self.frames["reports"], bg=CARD)
+        report_actions.pack(fill="x", padx=20, pady=(0, 12))
+        ttk.Button(report_actions, text="Preview on screen", style="Primary.TButton",
+                   command=self.preview_report).pack(side="left", padx=(0, 8))
+        ttk.Button(report_actions, text="Print to default printer", style="Ghost.TButton",
+                   command=self.print_current_report).pack(side="left", padx=8)
+        ttk.Button(report_actions, text="Save as PDF", style="Ghost.TButton",
+                   command=self.save_pdf_report).pack(side="left", padx=8)
+        tk.Label(self.frames["reports"], text="Preview opens a readable report window. Printing sends a PDF to the system default printer.",
+                 bg=CARD, fg=MUTED, font=(self.f_sans, 10), wraplength=760,
+                 justify="left").pack(anchor="w", padx=20, pady=8)
+
+        # Offline project-learning assistant; no external model or network request.
+        self._page_header(self.frames["ask"], "Ask NetDoctor",
+                          "Answers are retrieved from docs/project_knowledge.md")
+        ask_bar = tk.Frame(self.frames["ask"], bg=CARD)
+        ask_bar.pack(fill="x", padx=20, pady=(0, 10))
+        self.ask_var = tk.StringVar()
+        self.ask_entry = ttk.Entry(ask_bar, textvariable=self.ask_var, style="Chart.TEntry")
+        self.ask_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.ask_entry.bind("<Return>", lambda _e: self.ask_netdoctor())
+        ttk.Button(ask_bar, text="Ask", style="Primary.TButton",
+                   command=self.ask_netdoctor).pack(side="left")
+        self.txt_ask_answer = tk.Text(self.frames["ask"], wrap="word", bg="#F7F4EC", fg=TEXT,
+                                      relief="flat", padx=14, pady=12, font=(self.f_sans, 10),
+                                      state="disabled")
+        self.txt_ask_answer.pack(fill="both", expand=True, padx=20, pady=(0, 18))
+        self.txt_ask_answer.insert("1.0", "Ask about a feature, implementation decision, or how a component works.")
+        self.txt_ask_answer.configure(state="disabled")
+
+    def _permission_button(self, parent, label, command, permission):
+        button = ttk.Button(parent, text=label, command=command, style="Ghost.TButton")
+        if not auth.can(permission):
+            button.state(["disabled"])
+            ToolTip(button, "Administrator only")
+        elif permission == "block_ip" and platform.system() != "Windows":
+            button.state(["disabled"])
+            ToolTip(button, "Unavailable on this operating system")
+        return button
+
+    def _device_status(self, device):
+        if self.session.unknown_devices is not None and device in self.session.unknown_devices:
+            return "unknown", "▲ UNKNOWN", WARN
+        measured = next((x for x in self.session.stats if x.ip == device.ip), None)
+        online = (not measured.unreachable) if measured else ("ICMP" in device.via)
+        if online and measured and (measured.high_loss or
+                (measured.avg_ms is not None and measured.avg_ms >= config.HIGH_LATENCY_MS)):
+            return "online", "● UP!", OK
+        return ("online", "● UP", OK) if online else ("offline", "○ DOWN", BAD)
+
+    def _draw_network_map(self):
+        if not hasattr(self, "canvas_map"):
+            return
+        c = self.canvas_map
+        c.delete("all")
+        width, height = max(c.winfo_width(), 300), max(c.winfo_height(), 250)
+        devices = self.session.devices
+        points = map_layout.layout_network_nodes(len(devices), width, height)
+        gx, gy = points["gateway"]
+        for x, y in points["devices"]:
+            c.create_line(gx, gy, x, y, fill="#B8B09F", width=2)
+        # Gateway has a square cue and a text label, independent of colour.
+        c.create_rectangle(gx-34, gy-27, gx+34, gy+27, fill="#243241", outline="#18212B", width=2)
+        c.create_text(gx, gy-5, text="■ ROUTER", fill="#FFFFFF", font=(self.f_sans, 9, "bold"))
+        c.create_text(gx, gy+11, text=self.session.gateway or "Gateway", fill="#FFFFFF",
+                      font=(self.f_mono, 8))
+        self.map_items = {}
+        for device, (x, y) in zip(devices, points["devices"]):
+            status, cue, color = self._device_status(device)
+            r = 27
+            selected = device.ip == self.selected_device_ip
+            c.create_oval(x-r-4, y-r-4, x+r+4, y+r+4,
+                          outline=ACCENT if selected else "", width=3)
+            c.create_oval(x-r, y-r, x+r, y+r, fill=color,
+                          outline=ACCENT if selected else "#18212B",
+                          width=3 if selected else 2, tags=(f"device:{device.ip}",))
+            icon = "▲" if status == "unknown" else "●" if status == "online" else "○"
+            c.create_text(x, y-5, text=icon, fill="#FFFFFF", font=(self.f_sans, 15, "bold"),
+                          tags=(f"device:{device.ip}",))
+            c.create_text(x, y+7, text=cue.split(" ", 1)[-1], fill="#FFFFFF",
+                          font=(self.f_sans, 6, "bold"), tags=(f"device:{device.ip}",))
+            label = device.hostname if device.hostname and device.hostname != "Unknown" else device.ip
+            c.create_text(x, y+38, text=label[:22], fill=TEXT, font=(self.f_sans, 8, "bold"),
+                          tags=(f"device:{device.ip}",))
+            c.create_text(x, y+51, text=device.ip, fill=MUTED, font=(self.f_mono, 7),
+                          tags=(f"device:{device.ip}",))
+            c.tag_bind(f"device:{device.ip}", "<Button-1>",
+                       lambda _e, ip=device.ip: self._select_device(ip))
+            c.tag_bind(f"device:{device.ip}", "<Enter>",
+                       lambda _e: c.configure(cursor="hand2"))
+            c.tag_bind(f"device:{device.ip}", "<Leave>",
+                       lambda _e: c.configure(cursor=""))
+        if not devices:
+            c.create_text(width/2, height/2, text="No devices scanned yet.\nSelect Scan network to begin.",
+                          fill=MUTED, font=(self.f_sans, 11), justify="center")
+        if self.selected_device_ip:
+            self._update_device_info(self.selected_device_ip)
+        else:
+            for variable in self.device_info_vars.values():
+                variable.set("—")
+
+    def _select_device(self, ip):
+        self.selected_device_ip = ip
+        self._update_device_info(ip)
+        self.lbl_ping_target.configure(text=f"Target: {ip}")
+        self._draw_network_map()
+
+    def _update_device_info(self, ip):
+        device = next((d for d in self.session.devices if d.ip == ip), None)
+        if not device:
+            return
+        measured = next((x for x in self.session.stats if x.ip == ip), None)
+        baseline = ("No baseline saved" if self.session.unknown_devices is None else
+                    "Unknown — not in baseline" if device in self.session.unknown_devices else "Trusted")
+        ports = self.session.open_ports.get(ip, [])
+        values = {
+            "Name": device.hostname or "Unknown", "IP": device.ip,
+            "MAC": device.mac or "Unavailable", "Vendor": device.vendor or "Unknown",
+            "Latency": f"{measured.avg_ms} ms avg" if measured and measured.avg_ms is not None else "Not measured",
+            "Loss": f"{measured.loss_pct}%" if measured else "Not measured",
+            "Open ports": (", ".join(map(str, ports)) or "None detected")
+                          if ip in self.session.open_ports else "Not tested",
+            "Baseline status": baseline,
+        }
+        for key, value in values.items():
+            self.device_info_vars[key].set(str(value))
+
+    def _selected_ips(self):
+        return [self.selected_device_ip] if self.selected_device_ip else []
+
+    def start_continuous_ping(self):
+        if not auth.can("continuous_ping"):
+            return
+        ip = self.selected_device_ip
+        if not ip:
+            return messagebox.showwarning("No device selected", "Select a device on the Network Map first.")
+        if self.ping_thread and self.ping_thread.is_alive():
+            return
+        self.ping_stop = threading.Event()
+        self.ping_history.clear()
+        self.ping_all_values = []
+        self.ping_sent = self.ping_received = self.ping_lost = 0
+        self.ping_result = None
+        self.btn_ping_start.state(["disabled"])
+        self._set_ping_log("Continuous ping started for " + ip)
+        def on_sample(latency, label):
+            self.queue.put(("ping_sample", latency, label))
+        def worker():
+            try:
+                result = admin_tools.continuous_ping(ip, self.ping_stop, on_sample=on_sample)
+                self.queue.put(("ping_done", result))
+            except Exception as exc:
+                self.queue.put(("ping_error", exc))
+        self.ping_thread = threading.Thread(target=worker, daemon=True)
+        self.ping_thread.start()
+        self.btn_ping_stop.state(["!disabled"] if auth.can("continuous_ping") else ["disabled"])
+
+    def stop_continuous_ping(self):
+        if auth.can("continuous_ping"):
+            self.ping_stop.set()
+
+    def _set_ping_log(self, line):
+        self.txt_ping_log.configure(state="normal")
+        self.txt_ping_log.insert("end", line + "\n")
+        self.txt_ping_log.see("end")
+        self.txt_ping_log.configure(state="disabled")
+
+    def _update_ping_chart(self):
+        c = self.canvas_ping
+        c.delete("all")
+        w, h = max(c.winfo_width(), 250), max(c.winfo_height(), 120)
+        c.create_line(34, 10, 34, h-22, fill=LINE)
+        c.create_line(34, h-22, w-8, h-22, fill=LINE)
+        vals = list(self.ping_history)
+        good = [v for v in vals if v is not None]
+        ymax = max(good + [10]) * 1.2
+        if len(vals) > 1:
+            pts = []
+            for i, v in enumerate(vals):
+                x = 36 + i * (w-50) / max(len(vals)-1, 1)
+                y = h-22 if v is None else h-22 - (v/ymax)*(h-38)
+                if pts and v is not None and vals[i-1] is not None:
+                    c.create_line(pts[-2], pts[-1], x, y, fill=OK, width=2)
+                c.create_oval(x-3, y-3, x+3, y+3, fill=BAD if v is None else OK, outline="")
+                pts = [x, y]
+        c.create_text(42, 12, text="Latency (ms); red marker = RTO", anchor="w",
+                      fill=MUTED, font=(self.f_sans, 8))
+
+    def _consume_ping_sample(self, latency, label):
+        self.ping_history.append(latency)
+        self.ping_sent += 1
+        if latency is None:
+            self.ping_lost += 1
+        else:
+            self.ping_received += 1
+            self.ping_all_values.append(latency)
+        self._set_ping_log(label)
+        sent, received, lost = self.ping_sent, self.ping_received, self.ping_lost
+        vals = self.ping_all_values
+        summary = (f"Sent: {sent}  Received: {received}  Lost: {lost}  "
+                   f"Min/Avg/Max: {min(vals):.2f}/{sum(vals)/len(vals):.2f}/{max(vals):.2f} ms"
+                   if vals else f"Sent: {sent}  Received: 0  Lost: {lost}  Min/Avg/Max: —")
+        self.lbl_ping_summary.configure(text=summary)
+        self._update_ping_chart()
+
+    def trace_selected_ip(self):
+        if not auth.can("traceroute"):
+            return
+        ip = self.selected_device_ip
+        if not ip:
+            return messagebox.showwarning("No device selected", "Select a device on the Network Map first.")
+        def work(_progress):
+            return admin_tools.run_traceroute(ip)
+        def done(hops):
+            fill(self.tree_trace, [((h.hop, h.ip, h.ms), "warn" if h.ms == "Timeout" else "") for h in hops])
+            self.status.configure(text=f"Traceroute completed: {len(hops)} hop(s).")
+        self._run_async(work, done, f"Tracing route to {ip}...")
+
+    def block_selected_ip(self):
+        if not auth.can("block_ip"):
+            return
+        ip = self.selected_device_ip
+        if not ip:
+            return messagebox.showwarning("No device selected", "Select a device on the Network Map first.")
+        if not messagebox.askyesno("Confirm firewall change",
+                f"Block {ip} on this computer using Windows Firewall?\n\nThis changes this computer's firewall rules only."):
+            return
+        user = auth.current_user() or {"username": "unknown"}
+        try:
+            msg = firewall.block_ip(ip, user["username"], self.session.gateway,
+                                    self.session.local_ip)
+            messagebox.showinfo("Firewall rule added", msg)
+            self.status.configure(text=msg)
+        except firewall.FirewallError as exc:
+            self._show_error(exc)
+
+    def allow_selected_ip(self):
+        if not auth.can("block_ip"):
+            return
+        ip = self.selected_device_ip
+        if not ip:
+            return messagebox.showwarning("No device selected", "Select a device on the Network Map first.")
+        user = auth.current_user() or {"username": "unknown"}
+        try:
+            msg = firewall.allow_ip(ip, user["username"])
+            messagebox.showinfo("Firewall rule removed", msg)
+            self.status.configure(text=msg)
+        except firewall.FirewallError as exc:
+            self._show_error(exc)
+
+    def add_regular_user(self):
+        if not auth.can("manage_users"):
+            return
+        username = simpledialog.askstring("Add Regular user", "New username:", parent=self)
+        if not username:
+            return
+        password = simpledialog.askstring("Add Regular user", "Temporary password (10+ characters):",
+                                          show="*", parent=self)
+        if not password:
+            return
+        try:
+            auth.create_user(username, password, "Regular", must_change_password=True)
+            messagebox.showinfo("User created", f"Regular account '{username}' was created. The user must change the temporary password at first sign-in.")
+        except (ValueError, auth.AuthenticationError) as exc:
+            self._show_error(exc)
+
+    def preview_report(self):
+        try:
+            text = build_text(self.session)
+        except ReportError as exc:
+            return self._show_error(exc)
+        win = tk.Toplevel(self)
+        win.title("NetDoctor Report Preview")
+        win.geometry("900x650")
+        box = tk.Text(win, wrap="none", font=(self.f_mono, 9), bg="#FFFFFF", fg=TEXT)
+        box.pack(fill="both", expand=True)
+        box.insert("1.0", text)
+        box.configure(state="disabled")
+
+    def save_pdf_report(self):
+        path = filedialog.asksaveasfilename(title="Save NetDoctor PDF", defaultextension=".pdf",
+                                            filetypes=(("PDF files", "*.pdf"),))
+        if not path:
+            return
+        try:
+            save_pdf(self.session, path)
+            messagebox.showinfo("PDF saved", f"PDF report saved to:\n{path}")
+        except ReportError as exc:
+            self._show_error(exc)
+
+    def print_current_report(self):
+        try:
+            path = config.REPORT_DIR / f"netdoctor_report_{self.session.scanned_at:%Y%m%d_%H%M%S}.pdf"
+            save_pdf(self.session, path)
+            print_report(path)
+            self.status.configure(text="Report sent to the default printer.")
+        except ReportError as exc:
+            self._show_error(exc)
+
+    def ask_netdoctor(self):
+        question = self.ask_var.get().strip()
+        if not question:
+            return messagebox.showinfo("Ask NetDoctor", "Enter a question about the project first.")
+        answer = knowledge.retrieve_answer(question)
+        self.txt_ask_answer.configure(state="normal")
+        self.txt_ask_answer.delete("1.0", "end")
+        self.txt_ask_answer.insert("1.0", answer)
+        self.txt_ask_answer.configure(state="disabled")
 
     def _page_header(self, parent, title, hint) -> tk.Label:
         head = tk.Frame(parent, bg=CARD)
@@ -546,6 +974,23 @@ class NetDoctorApp(tk.Tk):
                 if msg[0] == "progress":
                     _, done, total = msg
                     self.progress.configure(mode="determinate", maximum=max(total, 1), value=done)
+                elif msg[0] == "ping_sample":
+                    _, latency, label = msg
+                    self._consume_ping_sample(latency, label)
+                elif msg[0] == "ping_done":
+                    _, result = msg
+                    self.ping_result = result
+                    self.btn_ping_stop.state(["disabled"])
+                    self.btn_ping_start.state(["!disabled"] if auth.can("continuous_ping") else ["disabled"])
+                    note = " — intermittent connection detected" if result.intermittent else ""
+                    self.lbl_ping_summary.configure(text=(f"Sent: {result.sent}  Received: {result.received}  Lost: {result.lost}  "
+                        f"Min/Avg/Max: {result.min_ms}/{result.avg_ms}/{result.max_ms} ms{note}"))
+                    self._set_ping_log(f"Stopped. Sent {result.sent}, received {result.received}, lost {result.lost}{note}.")
+                elif msg[0] == "ping_error":
+                    _, error = msg
+                    self.btn_ping_stop.state(["disabled"])
+                    self.btn_ping_start.state(["!disabled"] if auth.can("continuous_ping") else ["disabled"])
+                    self._show_error(error)
                 else:
                     _, on_done, result, error = msg
                     self._set_busy(False)
@@ -611,15 +1056,11 @@ class NetDoctorApp(tk.Tk):
             self.status.configure(text=msg)
         self._run_async(work, done, f"Scanning {text or 'local subnet'} (ping sweep + ARP table)...")
 
-    def _selected_ips(self):
-        return [self.tree_devices.item(i, "values")[1] for i in self.tree_devices.selection()]
-
     def test_selected(self):
         ips = self._selected_ips()
         if not ips:
             messagebox.showwarning("No device selected",
-                                   "Select one or more devices on the Devices page first "
-                                   "(Ctrl/Shift-click for several).")
+                                   "Select a device node on the Network Map first.")
             return
 
         def done(_):
@@ -686,12 +1127,12 @@ class NetDoctorApp(tk.Tk):
         name_f = tkfont.Font(family=self.f_sans, size=11, weight="bold")
         pill_f = tkfont.Font(family=self.f_mono, size=8, weight="bold")
         x0, top, row_h = 44, 34, 64
-        look = {"Passed": (OK, "✓"), "Failed": (BAD, "✕"), "Skipped": ("#B9B29F", "–")}
+        look = {"Passed": (OK, "✓"), "Failed": (BAD, "✕"), "Skipped": (MUTED, "–")}
         for i, r in enumerate(diag.results):
             y = top + i * row_h
-            color, glyph = look.get(r.status, ("#B9B29F", "–"))
+            color, glyph = look.get(r.status, (MUTED, "–"))
             if i < len(diag.results) - 1:
-                nxt = look.get(diag.results[i + 1].status, ("#B9B29F",))[0]
+                nxt = look.get(diag.results[i + 1].status, (MUTED,))[0]
                 c.create_line(x0, y + 14, x0, y + row_h - 14, fill=LINE if nxt != OK else "#BFDCCB",
                               width=3)
             c.create_oval(x0 - 14, y - 14, x0 + 14, y + 14, fill=color, outline="")
@@ -707,25 +1148,14 @@ class NetDoctorApp(tk.Tk):
 
     def refresh(self):
         s = self.session
-        measured = {x.ip: x for x in s.stats}
-        keep_selected = set(self._selected_ips())      # table is rebuilt below
-
-        rows = []
-        for d in s.devices:
-            m = measured.get(d.ip)
-            status = m.status if m else d.status
-            trust = ("No baseline" if s.unknown_devices is None
-                     else "UNKNOWN" if d in s.unknown_devices else "Trusted")
-            tag = "bad" if status == "Unreachable" else \
-                  "warn" if (trust == "UNKNOWN" or (m and m.high_loss)) else ""
-            dot = {"Online": "●", "Unreachable": "○", "ARP only": "◐"}.get(status, "●")
-            mark = {"Trusted": "✓ ", "UNKNOWN": "▲ "}.get(trust, "")
-            rows.append(((d.hostname, d.ip, d.mac or "-", d.vendor, d.via,
-                          f"{dot} {status}", f"{mark}{trust}"), tag))
-        fill(self.tree_devices, rows)
-        self.tree_devices.selection_set([i for i in self.tree_devices.get_children()
-                                         if self.tree_devices.item(i, "values")[1] in keep_selected])
+        if self.selected_device_ip not in {d.ip for d in s.devices}:
+            self.selected_device_ip = None
         self.lbl_devices.configure(text=f"{len(s.devices)} found" if s.devices else "")
+        self._draw_network_map()
+        if self.selected_device_ip:
+            self.lbl_ping_target.configure(text=f"Target: {self.selected_device_ip}")
+        else:
+            self.lbl_ping_target.configure(text="Target: no device selected")
 
         fill(self.tree_stats, [(x.as_row(), "bad" if x.unreachable else "warn" if x.high_loss else "")
                                for x in s.stats])
@@ -797,5 +1227,76 @@ class NetDoctorApp(tk.Tk):
             self.nav[key][3].configure(text=text)
 
 
+class LoginWindow(tk.Tk):
+    """Login gate; no monitoring UI is created before authentication."""
+    def __init__(self):
+        super().__init__()
+        self.title("NetDoctor - Sign in")
+        self.geometry("420x330")
+        self.resizable(False, False)
+        self.configure(bg=PAPER)
+        login_style = ttk.Style(self)
+        login_style.theme_use("clam")
+        login_style.configure("Chart.TEntry", fieldbackground=CARD, foreground=TEXT,
+                              padding=8, bordercolor=LINE)
+        login_style.map("Chart.TEntry", bordercolor=[("focus", ACCENT)])
+        login_style.configure("Primary.TButton", background=ACCENT, foreground="#FFFFFF",
+                              padding=(12, 8), focuscolor=ACCENT_DK)
+        login_style.map("Primary.TButton", background=[("active", ACCENT_DK),
+                                                        ("disabled", "#E9E3D5")],
+                        foreground=[("disabled", MUTED)])
+        self.user = None
+        self.generated_password = auth.ensure_default_admin()
+        tk.Label(self, text="NetDoctor", bg=PAPER, fg=TEXT,
+                 font=("TkDefaultFont", 22, "bold")).pack(pady=(24, 4))
+        tk.Label(self, text="Sign in to your network monitoring workspace", bg=PAPER,
+                 fg=MUTED, font=("TkDefaultFont", 10)).pack(pady=(0, 18))
+        form = tk.Frame(self, bg=PAPER)
+        form.pack(fill="x", padx=48)
+        tk.Label(form, text="Username", bg=PAPER, fg=TEXT).pack(anchor="w")
+        self.username = tk.StringVar(value="admin")
+        ttk.Entry(form, textvariable=self.username, style="Chart.TEntry").pack(fill="x", pady=(3, 10))
+        tk.Label(form, text="Password", bg=PAPER, fg=TEXT).pack(anchor="w")
+        self.password = tk.StringVar()
+        entry = ttk.Entry(form, textvariable=self.password, show="*", style="Chart.TEntry")
+        entry.pack(fill="x", pady=(3, 12))
+        entry.bind("<Return>", lambda _e: self.login())
+        ttk.Button(form, text="Sign in", style="Primary.TButton", command=self.login).pack(fill="x")
+        if self.generated_password:
+            note = ("First-run Administrator account created.\n"
+                    "Username: admin\nTemporary password:\n" + self.generated_password +
+                    "\nSign in and change this password immediately.")
+            tk.Label(self, text=note, bg="#FBEBC8", fg="#704500", justify="left",
+                     padx=10, pady=8, font=("TkDefaultFont", 9)).pack(fill="x", padx=22, pady=12)
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+
+    def login(self):
+        try:
+            user = auth.authenticate(self.username.get(), self.password.get())
+            if user.get("must_change_password"):
+                first = simpledialog.askstring("Change temporary password",
+                    "A password change is required before continuing. Enter a new password (10+ characters):",
+                    show="*", parent=self)
+                if not first:
+                    return
+                second = simpledialog.askstring("Confirm password", "Re-enter the new password:",
+                                                show="*", parent=self)
+                if first != second:
+                    return messagebox.showerror("Password not changed", "The passwords did not match. Please sign in and try again.")
+                try:
+                    auth.change_password(user["username"], first)
+                except ValueError as exc:
+                    return messagebox.showerror("Password not changed", str(exc))
+                user["must_change_password"] = False
+            auth.set_current_user(user)
+            self.user = user
+            self.destroy()
+        except auth.AuthenticationError as exc:
+            messagebox.showerror("Sign-in failed", str(exc))
+
+
 def run() -> None:
-    NetDoctorApp().mainloop()
+    login = LoginWindow()
+    login.mainloop()
+    if login.user:
+        NetDoctorApp().mainloop()

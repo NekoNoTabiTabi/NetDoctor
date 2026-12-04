@@ -276,7 +276,7 @@ class PortScanTests(unittest.TestCase):
     def test_open_and_closed_ports(self):
         with socket.socket() as srv:
             srv.bind(("127.0.0.1", 0))
-            srv.listen(1)
+            srv.listen(8)
             port = srv.getsockname()[1]
             self.assertTrue(portscan.check_port("127.0.0.1", port))
             self.assertEqual(portscan.scan_ports("127.0.0.1", [port]), [port])
